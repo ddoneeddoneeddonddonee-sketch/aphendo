@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { format } from "date-fns";
 import { Maximize2, Plus, X } from "lucide-react";
-import { API, imageUrl } from "./api";
+import { API, imageUrl, type CallNote } from "./api";
+import { HistoryList, LinkedCalls, ProgressToggle } from "./todo-activity";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
 import { BrandMark, CompletionCheckbox } from "./brand-mark";
@@ -78,6 +79,7 @@ export function TodoDetail({
   onDraft,
   onOpenCapture,
   parent,
+  calls = [],
 }: {
   todo: Todo;
   /** Evidence to show beside the form, first one largest. */
@@ -92,6 +94,7 @@ export function TodoDetail({
   onOpenCapture?: (id: string) => void;
   /** The todo whose completion added this one, when it still exists. */
   parent?: Todo;
+  calls?: CallNote[];
 }) {
   const [initial] = useState(() => ({ ...todo, due: todo.due ?? "" }));
   const [form, setForm] = useState(initial);
@@ -270,6 +273,14 @@ export function TodoDetail({
                 완료 코멘트
                 <p className="mt-1 whitespace-pre-wrap text-sm text-white/80">{todo.done_note}</p>
               </div>
+            )}
+
+            {!isNew && (
+              <>
+                <ProgressToggle todo={todo} onChanged={onChanged} onError={setError} />
+                <LinkedCalls todo={todo} calls={calls} onChanged={onChanged} onError={setError} />
+                <HistoryList todo={todo} />
+              </>
             )}
 
             {error && <p className="break-words text-xs text-red-300 light:text-red-700">{error}</p>}
