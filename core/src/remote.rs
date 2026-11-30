@@ -16,6 +16,15 @@ fn mcp_url() -> String {
     nonempty(std::env::var("MCP_URL").ok()).unwrap_or_else(|| MCP_URL.into())
 }
 
+/// Shown when the server has no tool for a feature, so the UI can say so instead of a raw protocol error.
+pub const UNSUPPORTED: &str = "서버가 아직 이 기능을 지원하지 않습니다";
+
+/// Servers word a missing tool differently ("tool not found", "Unknown tool: x", "Method not found").
+fn missing_tool(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("unknown tool") || m.contains("no such tool") || m.contains("method not found") || (m.contains("tool") && m.contains("not found"))
+}
+
 /// Connection errors quote the URL; the address is not meant to reach the screen.
 fn redact(e: impl std::fmt::Display) -> String {
     let url = mcp_url();
@@ -129,7 +138,8 @@ struct Payload {
 fn parse_payload<T: serde::de::DeserializeOwned>(r: CallToolResult, what: &str) -> Result<T, String> {
     let texts: Vec<&str> = r.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect();
     if r.is_error == Some(true) {
-        return Err(format!("서버 오류: {}", texts.join(" ")));
+        let msg = texts.join(" ");
+        return Err(if missing_tool(&msg) { UNSUPPORTED.into() } else { format!("서버 오류: {msg}") });
     }
     if let Some(v) = r.structured_content {
         return serde_json::from_value::<T>(v).map_err(|e| format!("응답 형식 오류: {e}"));
@@ -148,6 +158,13 @@ pub fn parse_result(r: CallToolResult) -> Result<Vec<ExtractedTodo>, String> {
     parse_payload::<Payload>(r, "todos").map(|p| p.todos)
 }
 
+fn call_error(e: impl std::fmt::Display) -> String {
+    match missing_tool(&e.to_string()) {
+        true => UNSUPPORTED.into(),
+        false => format!("MCP 호출 실패: {}", redact(e)),
+    }
+}
+
 // ponytail: one MCP session per call; pool a client if calls get frequent.
 async fn call_tool(cfg: &Config, tool: &'static str, args: serde_json::Value) -> Result<CallToolResult, String> {
     let transport = cfg.transport()?;
@@ -157,7 +174,7 @@ async fn call_tool(cfg: &Config, tool: &'static str, args: serde_json::Value) ->
             .await
             .map_err(|e| format!("MCP 연결 실패: {}", redact(e)))?;
         let params = CallToolRequestParams::new(tool).with_arguments(args.as_object().cloned().unwrap_or_default());
-        let result = client.call_tool(params).await.map_err(|e| format!("MCP 호출 실패: {}", redact(e)));
+        let result = client.call_tool(params).await.map_err(call_error);
         let _ = client.cancel().await;
         result
     };
@@ -209,6 +226,78 @@ pub async fn draft_report(cfg: &Config, done_span: (NaiveDate, NaiveDate), plann
     parse_payload(call_tool(cfg, "draft_weekly_report", args).await?, "done/planned")
 }
 
+/// One suggested step of a todo. Suggestions are never stored until the user adopts them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SplitStep {
+    pub title: String,
+    #[serde(default)]
+    pub due: Option<NaiveDate>,
+}
+
+#[derive(Deserialize)]
+struct SplitPayload {
+    steps: Vec<SplitStep>,
+}
+
+pub async fn split_todo(cfg: &Config, title: &str, detail: Option<&str>, due: Option<NaiveDate>, today: NaiveDate) -> Result<Vec<SplitStep>, String> {
+    let args = serde_json::json!({ "title": title, "detail": detail, "due": due, "today": today });
+    let mut steps = parse_payload::<SplitPayload>(call_tool(cfg, "split_todo", args).await?, "steps")?.steps;
+    steps.retain(|s| !s.title.trim().is_empty());
+    Ok(steps)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Character {
+    Eaty,
+    Norty,
+    Weaty,
+    Sophie,
+}
+
+/// The slice of a todo a character may see. Built only from todos the user listed.
+#[derive(Debug, Clone, Serialize)]
+pub struct ContextTodo {
+    pub id: String,
+    pub title: String,
+    pub due: Option<NaiveDate>,
+    pub detail: Option<String>,
+    pub done: bool,
+    pub in_progress: bool,
+    pub done_note: Option<String>,
+    pub history: Vec<crate::store::Change>,
+}
+
+impl From<&crate::store::Todo> for ContextTodo {
+    fn from(t: &crate::store::Todo) -> Self {
+        ContextTodo {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            due: t.due,
+            detail: t.detail.clone(),
+            done: t.done,
+            in_progress: t.started_at.is_some() && !t.done,
+            done_note: t.done_note.clone(),
+            history: t.history.clone(),
+        }
+    }
+}
+
+/// Exactly what `character_chat` sends, so the UI can show what left the machine.
+pub fn chat_args(character: Character, message: &str, context: &[ContextTodo]) -> serde_json::Value {
+    serde_json::json!({ "character": character, "message": message, "context": context })
+}
+
+#[derive(Deserialize)]
+struct ChatPayload {
+    reply: String,
+}
+
+pub async fn character_chat(cfg: &Config, character: Character, message: &str, context: &[ContextTodo]) -> Result<String, String> {
+    let args = chat_args(character, message, context);
+    parse_payload::<ChatPayload>(call_tool(cfg, "character_chat", args).await?, "reply").map(|p| p.reply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +347,23 @@ mod tests {
         assert!(parse_result(CallToolResult::success(vec![ContentBlock::text("not json")])).is_err());
         let err = CallToolResult::error(vec![ContentBlock::text("codex 실패")]);
         assert!(parse_result(err).unwrap_err().contains("codex 실패"));
+    }
+
+    #[test]
+    fn a_missing_tool_reads_as_unsupported_but_other_failures_do_not() {
+        for msg in ["tool not found", "Unknown tool: split_todo", "Method not found"] {
+            assert_eq!(parse_result(CallToolResult::error(vec![ContentBlock::text(msg)])).unwrap_err(), UNSUPPORTED, "{msg}");
+            assert_eq!(call_error(msg), UNSUPPORTED, "{msg}");
+        }
+        assert!(call_error("connection reset").starts_with("MCP 호출 실패"));
+        let e = parse_result(CallToolResult::error(vec![ContentBlock::text("file not found")])).unwrap_err();
+        assert!(e.starts_with("서버 오류"), "{e}");
+    }
+
+    #[test]
+    fn chat_args_carry_the_character_message_and_context() {
+        let ctx = [ContextTodo { id: "a".into(), title: "보고".into(), due: None, detail: None, done: false, in_progress: true, done_note: None, history: vec![] }];
+        let v = chat_args(Character::Norty, "독촉해줘", &ctx);
+        assert_eq!((v["character"].as_str(), v["message"].as_str(), v["context"][0]["in_progress"].as_bool()), (Some("norty"), Some("독촉해줘"), Some(true)));
     }
 }
