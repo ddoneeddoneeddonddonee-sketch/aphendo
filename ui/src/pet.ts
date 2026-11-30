@@ -48,7 +48,7 @@ function render() {
     el.className = "pet";
     el.dataset.c = c;
     el.style.setProperty("--i", String(i));
-    el.innerHTML = `<div class="squash">${blob(c)}</div>`;
+    el.innerHTML = `<div class="squash">${blob(c, settings.looks[c])}</div>`;
     row.append(el);
   });
 }

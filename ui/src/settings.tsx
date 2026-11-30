@@ -3,7 +3,8 @@ import { X } from "lucide-react";
 import { API } from "./api";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
-import { CHARACTERS, CHARACTER_LABEL, readPet, writePet, type Extras } from "./pet-settings";
+import { blob } from "./pet-art";
+import { ACCESSORIES, CHARACTERS, DEFAULT_LOOKS, CHARACTER_LABEL, EYES, MOUTHS, readPet, writePet, type Character, type Extras, type Look } from "./pet-settings";
 import { DiscardBar, useGuardedClose } from "./todo-detail";
 import { applyColors, checkContrast, COLOR_LABEL, colorsOf, completionColorsOf, PRESETS, saveTheme, type Colors, type Preset, type ThemeChoice } from "./theme";
 
@@ -205,6 +206,79 @@ function PetCharacters() {
   );
 }
 
+const SWATCHES = ["#f4a340", "#e5675f", "#5dbfc9", "#f08bb4", "#8fc46a", "#8f7bd6", "#e9c84a", "#7a8aa0"];
+const PART_LABEL = {
+  eyes: { round: "동그란 눈", sleepy: "졸린 눈", happy: "웃는 눈" },
+  mouth: { smile: "미소", flat: "일자", open: "활짝" },
+  accessory: { none: "없음", ribbon: "리본", glasses: "안경", hat: "모자" },
+} as const;
+const PARTS = [
+  ["eyes", "눈", EYES],
+  ["mouth", "입", MOUTHS],
+  ["accessory", "장식", ACCESSORIES],
+] as const;
+
+/** Applies at once, like the toggles above. The preview bounces on each change so the click feels answered. */
+function PetLooks() {
+  const [pet, setPet] = useState(readPet);
+  const [who, setWho] = useState<Character>("eaty");
+  const [bump, setBump] = useState(0);
+  const look = pet.looks[who];
+  const change = (patch: Partial<Look>) => {
+    const now = readPet();
+    const next = { ...now, looks: { ...now.looks, [who]: { ...now.looks[who], ...patch } } };
+    writePet(next);
+    setPet(next);
+    setBump(bump + 1);
+  };
+  const seg = (on: boolean) => cn("press-squash rounded-sm border px-2 py-1 text-xs", on ? "border-orange-500/60 bg-orange-500/15 text-orange-300 light:text-orange-700" : "border-white/[0.12] text-white/70 hover:bg-white/10");
+  return (
+    <fieldset className="mb-4 border-b border-white/[0.08] pb-4">
+      <legend className="mb-1 text-sm font-semibold">캐릭터 꾸미기</legend>
+      <div role="radiogroup" aria-label="꾸밀 캐릭터" className="mb-2 flex flex-wrap gap-1.5">
+        {CHARACTERS.map((c) => (
+          <button key={c} type="button" role="radio" aria-checked={who === c} className={seg(who === c)} onClick={() => setWho(c)}>
+            {CHARACTER_LABEL[c]}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-start gap-4">
+        <div key={bump} aria-label={`${CHARACTER_LABEL[who]} 미리보기`} role="img" className="anim-nudge mt-3 size-20 shrink-0 [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: blob(who, look) }} />
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="몸 색">
+            <span className="w-8 text-xs text-white/50">색</span>
+            {SWATCHES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                role="radio"
+                aria-checked={look.body === c}
+                aria-label={`몸 색 ${c}`}
+                className={cn("press-squash size-6 rounded-full border-2", look.body === c ? "border-white" : "border-transparent")}
+                style={{ background: c }}
+                onClick={() => change({ body: c })}
+              />
+            ))}
+          </div>
+          {PARTS.map(([key, label, options]) => (
+            <div key={key} className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label={label}>
+              <span className="w-8 text-xs text-white/50">{label}</span>
+              {options.map((o) => (
+                <button key={o} type="button" role="radio" aria-checked={look[key] === o} className={seg(look[key] === o)} onClick={() => change({ [key]: o })}>
+                  {(PART_LABEL[key] as Record<string, string>)[o]}
+                </button>
+              ))}
+            </div>
+          ))}
+          <button type="button" className="rounded-sm px-1 text-xs text-white/50 underline hover:text-white" onClick={() => change(DEFAULT_LOOKS[who])}>
+            {CHARACTER_LABEL[who]} 기본 모습으로
+          </button>
+        </div>
+      </div>
+    </fieldset>
+  );
+}
+
 export function Settings({
   config,
   theme,
@@ -287,6 +361,7 @@ export function Settings({
         )}
         <ThemePicker value={draft} onChange={setDraft} />
         <PetCharacters />
+        <PetLooks />
         <Update />
         <label className="mb-3 block text-xs text-white/50">
           토큰

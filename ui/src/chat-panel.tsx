@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MessageCircle, Send, X } from "lucide-react";
 import { API } from "./api";
 import { cn } from "@/lib/utils";
+import { usePet } from "./use-pet";
 import { useLayer } from "./layer";
 import { blob } from "./pet-art";
 import { CHARACTERS, CHARACTER_LABEL, type Character } from "./pet-settings";
@@ -26,6 +27,7 @@ function Esc({ onClose, children }: { onClose: () => void; children: React.React
 /** Talk to a character about the todos you pick. The server sees only those todos, and the reply is AI text, not a record.
  *  The component stays mounted while closed so a half-written message is still there on reopening. */
 export function ChatPanel({ open, onClose, todos, selectedId }: { open: boolean; onClose: () => void; todos: Todo[]; selectedId?: string }) {
+  const { looks } = usePet();
   const [character, setCharacter] = useState<Character>("norty");
   const [ids, setIds] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
@@ -97,7 +99,7 @@ export function ChatPanel({ open, onClose, todos, selectedId }: { open: boolean;
                   )}
                   onClick={() => setCharacter(c)}
                 >
-                  <span className="inline-block size-4 [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: blob(c) }} />
+                  <span className="inline-block size-4 [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: blob(c, looks[c]) }} />
                   {CHARACTER_LABEL[c]}
                 </button>
               ))}
