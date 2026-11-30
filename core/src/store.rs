@@ -26,6 +26,27 @@ pub struct Capture {
     pub created_at: DateTime<Utc>,
 }
 
+/// One thing that happened to a todo, appended through `Todo::log` only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub at: DateTime<Utc>,
+    #[serde(flatten)]
+    pub kind: ChangeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChangeKind {
+    /// One entry per field that actually changed. Due dates are YYYY-MM-DD.
+    Edited { field: String, before: Option<String>, after: Option<String> },
+    Started,
+    Paused,
+    Done { done_on: NaiveDate },
+    Reopened,
+    CallLinked { call_id: String },
+    Split { child_ids: Vec<String> },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Todo {
     pub id: String,
@@ -59,6 +80,14 @@ pub struct Todo {
     /// The todo whose completion added this one as a follow-up. Follow-ups made before this field have none.
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// Set while in progress (with `!done`); kept after checking off as the record of when work began.
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    /// Last change in `history`. None for todos that predate history.
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub history: Vec<Change>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -74,6 +103,13 @@ impl Repeat {
         match self {
             Repeat::Weekly => d + Days::new(7),
             Repeat::Monthly => d.checked_add_months(Months::new(1)).unwrap_or(d),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Repeat::Weekly => "weekly",
+            Repeat::Monthly => "monthly",
         }
     }
 }
@@ -98,7 +134,16 @@ impl Todo {
             created_at: Utc::now(),
             extra_captures: Vec::new(),
             parent_id: None,
+            started_at: None,
+            updated_at: None,
+            history: Vec::new(),
         }
+    }
+
+    /// The only way a todo's history grows.
+    fn log(&mut self, at: DateTime<Utc>, kind: ChangeKind) {
+        self.history.push(Change { at, kind });
+        self.updated_at = Some(at);
     }
 }
 
@@ -107,6 +152,8 @@ impl Todo {
 #[derive(Debug, Default, Deserialize)]
 pub struct TodoPatch {
     pub done: Option<bool>,
+    /// true starts work, false pauses it. Ignored on a todo that is done.
+    pub in_progress: Option<bool>,
     pub priority: Option<u8>,
     pub title: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -142,6 +189,14 @@ pub struct NewTodo {
     pub priority: u8,
     #[serde(default)]
     pub repeat: Option<Repeat>,
+}
+
+/// Sets `slot` and queues an `Edited` entry when the value differs.
+fn change<T: PartialEq>(slot: &mut T, new: T, field: &str, show: impl Fn(&T) -> Option<String>, edits: &mut Vec<ChangeKind>) {
+    if *slot != new {
+        edits.push(ChangeKind::Edited { field: field.into(), before: show(slot), after: show(&new) });
+        *slot = new;
+    }
 }
 
 /// Tells a present `null` apart from an absent key.
@@ -226,9 +281,10 @@ fn check_off(d: &mut Data, i: usize, at: DateTime<Utc>) {
     }
     t.done = true;
     t.done_at = Some(at);
+    t.log(at, ChangeKind::Done { done_on: at.with_timezone(&Local).date_naive() });
     let Some(repeat) = t.repeat else { return };
     let due = repeat.next(t.due.unwrap_or_else(|| Local::now().date_naive()));
-    let next = Todo { id: new_id(), due: Some(due), done: false, done_at: None, done_note: None, created_at: Utc::now(), parent_id: None, ..t.clone() };
+    let next = Todo { id: new_id(), due: Some(due), done: false, done_at: None, done_note: None, created_at: Utc::now(), parent_id: None, started_at: None, updated_at: None, history: Vec::new(), ..t.clone() };
     // Unchecking and checking again must not stack a second copy.
     if !d.todos.iter().any(|o| !o.done && o.title == next.title && o.due == next.due) {
         d.todos.push(next);
@@ -448,25 +504,52 @@ impl Store {
     pub fn update_todo(&self, id: &str, p: TodoPatch) -> std::io::Result<bool> {
         self.mutate(|d| {
             let Some(i) = d.todos.iter().position(|t| t.id == id) else { return false };
+            let now = Utc::now();
             let t = &mut d.todos[i];
-            if p.done == Some(false) {
+            let mut edits = Vec::new();
+            if p.done == Some(false) && t.done {
                 t.done = false;
                 t.done_at = None;
+                t.log(now, ChangeKind::Reopened);
             }
-            t.priority = p.priority.unwrap_or(t.priority);
+            match p.in_progress {
+                Some(true) if !t.done && t.started_at.is_none() => {
+                    t.started_at = Some(now);
+                    t.log(now, ChangeKind::Started);
+                }
+                Some(false) if !t.done && t.started_at.is_some() => {
+                    t.started_at = None;
+                    t.log(now, ChangeKind::Paused);
+                }
+                _ => {}
+            }
+            let text = |s: &Option<String>| s.clone();
+            if let Some(n) = p.priority {
+                change(&mut t.priority, n, "priority", |n| Some(n.to_string()), &mut edits);
+            }
             if let Some(repeat) = p.repeat {
-                t.repeat = repeat;
+                change(&mut t.repeat, repeat, "repeat", |r| r.map(|r| r.name().to_string()), &mut edits);
             }
             if let Some(title) = clean(p.title) {
-                t.title = title;
+                change(&mut t.title, title, "title", |s| Some(s.clone()), &mut edits);
             }
             if let Some(due) = p.due {
-                t.due = due;
+                change(&mut t.due, due, "due", |d| d.map(|d| d.format("%Y-%m-%d").to_string()), &mut edits);
             }
-            for (field, v) in [(&mut t.sender, p.sender), (&mut t.method, p.method), (&mut t.contact, p.contact), (&mut t.detail, p.detail)] {
-                if let Some(v) = v {
-                    *field = clean(v);
-                }
+            if let Some(v) = p.sender {
+                change(&mut t.sender, clean(v), "sender", text, &mut edits);
+            }
+            if let Some(v) = p.method {
+                change(&mut t.method, clean(v), "method", text, &mut edits);
+            }
+            if let Some(v) = p.contact {
+                change(&mut t.contact, clean(v), "contact", text, &mut edits);
+            }
+            if let Some(v) = p.detail {
+                change(&mut t.detail, clean(v), "detail", text, &mut edits);
+            }
+            for kind in edits {
+                t.log(now, kind);
             }
             if p.done == Some(true) {
                 check_off(d, i, Utc::now());
@@ -754,6 +837,106 @@ mod tests {
         assert_eq!(Store::open(&dir).unwrap().snapshot().calls.len(), 1, "persists");
         assert!(s.delete_call(&n.id).unwrap());
         assert!(s.snapshot().calls.is_empty());
+    }
+
+    fn todo_of(s: &Store, id: &str) -> Todo {
+        s.snapshot().todos.into_iter().find(|t| t.id == id).unwrap()
+    }
+
+    fn kinds(t: &Todo) -> Vec<ChangeKind> {
+        t.history.iter().map(|c| c.kind.clone()).collect()
+    }
+
+    fn edited(field: &str, before: Option<&str>, after: Option<&str>) -> ChangeKind {
+        ChangeKind::Edited { field: field.into(), before: before.map(Into::into), after: after.map(Into::into) }
+    }
+
+    #[test]
+    fn a_store_written_before_history_round_trips_unchanged() {
+        let dir = tmp();
+        let old = serde_json::json!({
+            "captures": [{"id": "c1", "image": "c1.png", "status": {"kind": "done", "added": 2, "held": 0}, "created_at": "2026-10-01T00:00:00Z"}],
+            "todos": [
+                {"id": "t1", "capture_id": "c1", "title": "보고", "due": "2026-11-05", "sender": "기획처", "method": null, "contact": null, "detail": "3층",
+                 "done": true, "done_at": "2026-11-02T03:00:00Z", "done_note": "결재 완료", "priority": 2, "repeat": "weekly",
+                 "created_at": "2026-10-01T00:00:00Z", "extra_captures": ["c0"], "parent_id": null},
+                {"id": "t2", "capture_id": "c1", "title": "후속", "due": null, "detail": null, "done": false, "created_at": "2026-10-02T00:00:00Z", "parent_id": "t1"}
+            ],
+            "calls": [{"id": "n1", "who": "김과장", "memo": "견적", "created_at": "2026-10-03T00:00:00Z"}],
+            "pending": [], "reports": []
+        });
+        std::fs::write(dir.join("store.json"), serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+        let s = Store::open(&dir).unwrap();
+        let t1 = todo_of(&s, "t1");
+        assert_eq!((t1.done, t1.priority, t1.extra_captures.clone(), t1.started_at, t1.updated_at), (true, 2, vec!["c0".to_string()], None, None));
+        assert!(t1.history.is_empty());
+
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("store.json")).unwrap()).unwrap();
+        for (i, before) in old["todos"].as_array().unwrap().iter().enumerate() {
+            for (k, v) in before.as_object().unwrap() {
+                assert_eq!(&saved["todos"][i][k], v, "todo {i} field {k} survives a load and save");
+            }
+        }
+        assert_eq!(saved["todos"][0]["history"], serde_json::json!([]));
+        assert_eq!(saved["calls"][0]["memo"], "견적");
+        assert_eq!(Store::open(&dir).unwrap().snapshot().todos.len(), 2);
+    }
+
+    #[test]
+    fn editing_logs_one_entry_per_changed_field_and_nothing_when_unchanged() {
+        let s = Store::open(&tmp()).unwrap();
+        let t = added(s.add_todo(ExtractedTodo { title: "보고서".into(), due: due(11, 5), ..Default::default() }, 1, None).unwrap());
+        assert!(todo_of(&s, &t.id).history.is_empty() && todo_of(&s, &t.id).updated_at.is_none(), "creating is not an edit");
+
+        let same: TodoPatch = serde_json::from_str(r#"{"title":" 보고서 ","priority":1,"due":"2026-11-05","detail":null,"repeat":null}"#).unwrap();
+        s.update_todo(&t.id, same).unwrap();
+        assert!(todo_of(&s, &t.id).history.is_empty(), "same values change nothing");
+
+        let edit: TodoPatch = serde_json::from_str(r#"{"title":"주간 보고서","due":"2026-11-12","priority":3,"detail":"3층"}"#).unwrap();
+        s.update_todo(&t.id, edit).unwrap();
+        let got = todo_of(&s, &t.id);
+        assert_eq!(
+            kinds(&got),
+            vec![edited("priority", Some("1"), Some("3")), edited("title", Some("보고서"), Some("주간 보고서")), edited("due", Some("2026-11-05"), Some("2026-11-12")), edited("detail", None, Some("3층"))]
+        );
+        assert_eq!(got.updated_at, Some(got.history[0].at));
+
+        s.update_todo(&t.id, serde_json::from_str(r#"{"due":null}"#).unwrap()).unwrap();
+        assert_eq!(kinds(&todo_of(&s, &t.id)).last(), Some(&edited("due", Some("2026-11-12"), None)));
+    }
+
+    #[test]
+    fn starting_pausing_finishing_and_reopening_are_logged_in_order() {
+        let s = Store::open(&tmp()).unwrap();
+        let t = added(s.add_todo(item("보고서"), 0, None).unwrap());
+        let patch = |json: &str| s.update_todo(&t.id, serde_json::from_str(json).unwrap()).unwrap();
+        patch(r#"{"in_progress":true}"#);
+        patch(r#"{"in_progress":true}"#);
+        let started = todo_of(&s, &t.id);
+        assert!(started.started_at.is_some() && !started.done, "in progress");
+        patch(r#"{"in_progress":false}"#);
+        patch(r#"{"in_progress":false}"#);
+        assert!(todo_of(&s, &t.id).started_at.is_none());
+        patch(r#"{"in_progress":true}"#);
+        let f: Finish = serde_json::from_str(r#"{"done_on":"2026-11-02","note":"끝"}"#).unwrap();
+        s.finish_todo(&t.id, f).unwrap();
+        patch(r#"{"in_progress":false}"#);
+        assert!(todo_of(&s, &t.id).started_at.is_some(), "a done todo cannot be paused");
+        patch(r#"{"done":false}"#);
+        patch(r#"{"done":false}"#);
+        let got = todo_of(&s, &t.id);
+        assert_eq!(kinds(&got), vec![ChangeKind::Started, ChangeKind::Paused, ChangeKind::Started, ChangeKind::Done { done_on: due(11, 2).unwrap() }, ChangeKind::Reopened]);
+        assert_eq!(got.updated_at, Some(got.history[4].at));
+    }
+
+    #[test]
+    fn the_next_round_of_a_repeating_todo_starts_with_a_clean_history() {
+        let s = Store::open(&tmp()).unwrap();
+        let t = added(s.add_todo(ExtractedTodo { title: "주간 보고".into(), due: due(11, 6), ..Default::default() }, 0, Some(Repeat::Weekly)).unwrap());
+        s.update_todo(&t.id, serde_json::from_str(r#"{"in_progress":true}"#).unwrap()).unwrap();
+        s.update_todo(&t.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap();
+        let next = s.snapshot().todos.into_iter().find(|x| x.id != t.id).unwrap();
+        assert!(next.history.is_empty() && next.started_at.is_none() && next.updated_at.is_none());
     }
 
     #[test]
