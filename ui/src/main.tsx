@@ -2,10 +2,12 @@ import { StrictMode, useEffect, useMemo, useRef, useState, type MouseEvent, type
 import { createRoot } from "react-dom/client";
 import { addMonths, addWeeks, endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
-import { AlertTriangle, BarChart3, Camera, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, X } from "lucide-react";
-import { API, imageUrl, type Capture } from "./api";
+import { AlertTriangle, BarChart3, Camera, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, MessageCircle, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, X } from "lucide-react";
+import { API, imageUrl, type CallNote, type Capture } from "./api";
 import { BrandMark } from "./brand-mark";
+import { ChatPanel } from "./chat-panel";
 import { readPet, writePet } from "./pet-settings";
+import { usePet } from "./use-pet";
 import { configured, fetchConfig, Settings, type ConfigView } from "./settings";
 import { MiniCalendar, MonthGrid, WeekBoard, workWeek } from "./calendar";
 import { DuplicateReview, type Pending } from "./duplicates";
@@ -18,7 +20,6 @@ import { FollowUpTimeline } from "./timeline";
 import { cn } from "@/lib/utils";
 import { FinishTodo, TodoDetail, type Todo } from "./todo-detail";
 
-type CallNote = { id: string; who: string; memo: string; created_at: string };
 type State = { captures: Capture[]; todos: Todo[]; calls?: CallNote[]; pending?: Pending[]; reports?: Report[] };
 type Page = "home" | "stats" | "weekly";
 
@@ -701,6 +702,12 @@ function App() {
     if (petOn) tauri?.core.invoke("set_pet", { visible: true });
     // Restores the saved choice once at startup; later changes go through togglePet.
   }, []);
+  const { extras } = usePet();
+  const [chatOpen, setChatOpen] = useState(false);
+  const [lastOpenedId, setLastOpenedId] = useState<string>();
+  useEffect(() => {
+    if (editing) setLastOpenedId(editing);
+  }, [editing]);
   const [theme, setTheme] = useState(readTheme);
 
   // Evidence on hover: shown after a short rest so passing over rows does nothing, kept while the pointer
@@ -838,7 +845,7 @@ function App() {
         : `${format(week[0], "yyyy년 M월 d일")} – ${format(week[4], "M월 d일")}`;
 
   const detail = edited && (
-    <TodoDetail key={edited.id} todo={edited} captureIds={liveCaptures(edited)} onClose={() => setEditing(null)} onChanged={refresh} onReopen={showReopened} onFinish={setFinishing} onOpenCapture={setEnlarged} parent={actions.parentOf(edited)} />
+    <TodoDetail key={edited.id} todo={edited} captureIds={liveCaptures(edited)} onClose={() => setEditing(null)} onChanged={refresh} onReopen={showReopened} onFinish={setFinishing} onOpenCapture={setEnlarged} parent={actions.parentOf(edited)} calls={state.calls} />
   );
   const confirmUpload = staged && <ConfirmUpload images={staged} onClose={() => setStaged(null)} />;
   const finish = finishing && <FinishTodo key={finishing.id} todo={finishing} captureIds={liveCaptures(finishing)} onClose={() => setFinishing(null)} onChanged={refresh} />;
@@ -1019,6 +1026,11 @@ function App() {
           </button>
         )}
         <UpdateButton />
+        {extras.chat && (
+          <button className={cn(iconBtn, "press-squash", chatOpen && "bg-orange-500/15 text-orange-300 light:text-orange-700")} title="캐릭터와 대화" aria-label="캐릭터와 대화" aria-pressed={chatOpen} onClick={() => setChatOpen(!chatOpen)}>
+            <MessageCircle size={17} />
+          </button>
+        )}
         {tauri && (
           <button className={cn(iconBtn, petOn && "bg-orange-500/15 text-orange-300 light:text-orange-700")} title={petOn ? "Pet 숨기기" : "Pet 보이기"} aria-label={petOn ? "Pet 숨기기" : "Pet 보이기"} aria-pressed={petOn} onClick={togglePet}>
             <PawPrint size={17} />
@@ -1100,6 +1112,7 @@ function App() {
       {settingsOpen && <Settings config={config} theme={theme} onTheme={setTheme} onClose={() => setSettingsOpen(false)} onSaved={setConfig} />}
       {enlargedView}
       {evidence}
+      {extras.chat && <ChatPanel open={chatOpen} onClose={() => setChatOpen(false)} todos={state.todos} selectedId={lastOpenedId} />}
       {msg && (
         <div role="alert" className="absolute bottom-3 left-1/2 z-50 flex max-w-[90%] -translate-x-1/2 items-start gap-2 rounded-md border border-red-500/40 bg-popup px-3 py-2 text-sm text-red-300 shadow-xl light:text-red-700">
           <span className="break-words">{msg}</span>

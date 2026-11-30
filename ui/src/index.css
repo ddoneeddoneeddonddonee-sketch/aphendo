@@ -36,3 +36,39 @@ html.light body { color-scheme: light; }
   &:where(.light, .light *):not(:where([data-side="dark"] .side-panel, [data-side="dark"] .side-panel *)) { @slot; }
   &:where([data-side="light"] .side-panel, [data-side="light"] .side-panel *) { @slot; }
 }
+
+/* Motion. Quick feedback runs 150-250ms, things that arrive 300-500ms. "pop" overshoots, "settle" decelerates
+   without bounce. Each effect is switched off under prefers-reduced-motion at the bottom. */
+:root { --pop: cubic-bezier(.34, 1.56, .64, 1); --settle: cubic-bezier(.22, 1, .36, 1); }
+
+/* A list item rises in; --i staggers siblings 50ms apart, capped so a long list does not crawl. */
+@keyframes rise-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+.anim-rise { animation: rise-in 320ms var(--settle) both; animation-delay: calc(min(var(--i, 0), 8) * 50ms); }
+
+/* Press squashes wide and short, release springs back past 1 and settles. */
+.press-squash { transition: transform 220ms var(--pop); }
+.press-squash:active:not(:disabled) { transform: scale(1.06, .92); transition-duration: 90ms; transition-timing-function: var(--settle); }
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-rise { animation: none; }
+  .press-squash, .press-squash:active:not(:disabled) { transition: none; transform: none; }
+}
+
+/* Pops in from nothing, overshoots, settles. Plays once, when the element first appears. */
+@keyframes pop-in { 0% { opacity: 0; transform: scale(0); } 60% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+.anim-pop { animation: pop-in 260ms var(--pop) both; }
+@media (prefers-reduced-motion: reduce) { .anim-pop { animation: none; } }
+
+/* Chat panel. Opening overshoots the edge by a hair and settles (follow-through); closing is a quick ease-in
+   because the user has already decided. */
+.chat-panel { transform: translateX(105%); visibility: hidden; transition: transform 220ms cubic-bezier(.4, 0, 1, 1), visibility 0s linear 220ms; }
+.chat-panel[data-open="true"] { visibility: visible; transform: none; transition: none; animation: panel-in 420ms var(--settle) 60ms both; }
+@keyframes panel-in { 0% { transform: translateX(105%); } 70% { transform: translateX(-1.5%); } 100% { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-panel, .chat-panel[data-open="true"] { animation: none; transition: none; }
+}
+
+/* A quick squash-and-spring on the settings preview after each pick (feedback, so short). */
+@keyframes nudge { 0% { transform: scale(.9, 1.08); } 100% { transform: none; } }
+.anim-nudge { animation: nudge 240ms var(--pop) both; }
+@media (prefers-reduced-motion: reduce) { .anim-nudge { animation: none; } }

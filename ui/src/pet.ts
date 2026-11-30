@@ -1,5 +1,6 @@
 import { API } from "./api";
 import { forEnabled, reactions, type Reaction } from "./pet-rules";
+import { blob } from "./pet-art";
 import { CHARACTERS, PET_KEY, readPet, type Character } from "./pet-settings";
 import type { Todo } from "./todo-detail";
 
@@ -31,24 +32,6 @@ const HOP_MS = 950;
 const SHAKE_MS = 480;
 const WALK_PX_PER_S = 55;
 
-const COLORS: Record<Character, { body: string; shade: string }> = {
-  eaty: { body: "#f4a340", shade: "#d9822b" },
-  norty: { body: "#e5675f", shade: "#c24a43" },
-  sophie: { body: "#f08bb4", shade: "#d56a97" },
-};
-const FACES: Record<Character, string> = {
-  eaty: `<path d="M27 43 Q32 48 37 43" fill="none" stroke="#3a2a14" stroke-width="2.2" stroke-linecap="round"/>`,
-  norty: `<path d="M18 26 L28 30 M46 26 L36 30" stroke="#3a1614" stroke-width="2.6" stroke-linecap="round"/><path d="M27 46 L37 46" stroke="#3a1614" stroke-width="2.4" stroke-linecap="round"/>`,
-  sophie: `<ellipse cx="19" cy="40" rx="4" ry="2.6" fill="#ffb3cf"/><ellipse cx="45" cy="40" rx="4" ry="2.6" fill="#ffb3cf"/><path d="M27 42 Q32 49 37 42" fill="none" stroke="#5a1f3a" stroke-width="2.2" stroke-linecap="round"/>`,
-};
-const blob = (c: Character) => `
-<svg viewBox="0 0 64 64" aria-hidden="true">
-  <path d="M32 6 C50 6 59 28 57 46 C56 57 48 60 32 60 C16 60 8 57 7 46 C5 28 14 6 32 6Z" fill="${COLORS[c].body}"/>
-  <path d="M10 50 C16 58 48 58 54 50 C53 58 46 60 32 60 C18 60 11 58 10 50Z" fill="${COLORS[c].shade}" opacity=".55"/>
-  <g class="eyes"><circle cx="24" cy="34" r="4.4" fill="#fff"/><circle cx="40" cy="34" r="4.4" fill="#fff"/><circle cx="24.8" cy="34.6" r="2.4" fill="#222"/><circle cx="40.8" cy="34.6" r="2.4" fill="#222"/></g>
-  ${FACES[c]}
-</svg>`;
-
 const row = document.getElementById("row")!;
 const bubble = document.getElementById("bubble")!;
 const tail = document.getElementById("tail")!;
@@ -58,12 +41,14 @@ let settings = readPet();
 function render() {
   settings = readPet();
   row.replaceChildren();
-  CHARACTERS.filter((c) => settings.characters[c]).forEach((c, i) => {
+  const shown = CHARACTERS.filter((c) => settings.characters[c]);
+  row.style.setProperty("--n", String(Math.max(1, shown.length)));
+  shown.forEach((c, i) => {
     const el = document.createElement("div");
     el.className = "pet";
     el.dataset.c = c;
     el.style.setProperty("--i", String(i));
-    el.innerHTML = `<div class="squash">${blob(c)}</div>`;
+    el.innerHTML = `<div class="squash">${blob(c, settings.looks[c])}</div>`;
     row.append(el);
   });
 }

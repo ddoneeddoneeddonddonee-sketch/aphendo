@@ -6,6 +6,7 @@ export type Reaction = { character: Character; key: string; line: string };
 const OVERDUE_PER_POLL = 3;
 const BUSY_THRESHOLD = 3;
 const BUSY_WINDOW_DAYS = 7;
+const SUGGEST_WINDOW_DAYS = 7;
 
 const byDue = (a: Todo, b: Todo) => (a.due ?? "9999-99-99").localeCompare(b.due ?? "9999-99-99") || a.created_at.localeCompare(b.created_at);
 
@@ -15,10 +16,33 @@ const addDays = (day: string, n: number) => {
   return d.toISOString().slice(0, 10);
 };
 
+const isWeekend = (day: string) => [0, 6].includes(new Date(`${day}T00:00:00Z`).getUTCDay());
+const isMonday = (day: string) => new Date(`${day}T00:00:00Z`).getUTCDay() === 1;
+const md = (day: string) => day.slice(5).replace("-", "/");
+
+/** The emptiest weekday in the coming week; the earliest one wins a tie. */
+function lightestDay(open: Todo[], today: string): string {
+  let best = "";
+  let fewest = Infinity;
+  for (let i = 1; i <= SUGGEST_WINDOW_DAYS; i++) {
+    const day = addDays(today, i);
+    if (isWeekend(day)) continue;
+    const n = open.filter((t) => t.due === day).length;
+    if (n < fewest) [best, fewest] = [day, n];
+  }
+  return best;
+}
+
 /** `seen` holds keys already shown; the caller adds each returned key to it. Day-scoped keys make a nag repeat tomorrow, not on every poll. */
 export function reactions(prev: Todo[] | null, next: Todo[], today: string, seen: Set<string>): Reaction[] {
   const out: Reaction[] = [];
   const open = next.filter((t) => !t.done);
+
+  const doing = open.filter((t) => t.started_at).sort((a, b) => b.started_at!.localeCompare(a.started_at!))[0];
+  if (doing) {
+    const key = `doing:${doing.id}:${today}`;
+    if (!seen.has(key)) out.push({ character: "eaty", key, line: `지금은 "${doing.title}" 하는 중` });
+  }
 
   if (prev) {
     const wasOpen = new Set(prev.filter((t) => !t.done).map((t) => t.id));
@@ -45,6 +69,16 @@ export function reactions(prev: Todo[] | null, next: Todo[], today: string, seen
     if (n >= BUSY_THRESHOLD && !seen.has(key)) {
       out.push({ character: "norty", key, line: `${day.slice(5).replace("-", "/")}에 ${n}개 몰렸다. 업무 집중!` });
     }
+  }
+
+  const undated = open.filter((t) => !t.parent_id && !t.due).sort(byDue);
+  const ask = undated.find((t) => !seen.has(`date:${t.id}:${today}`));
+  if (ask) out.push({ character: "weaty", key: `date:${ask.id}:${today}`, line: `"${ask.title}" 마감이 없네요. ${md(lightestDay(open, today))}쯤 어때요?` });
+
+  const weekKey = `week:${today}`;
+  if (isMonday(today) && !seen.has(weekKey)) {
+    const n = open.filter((t) => t.due && t.due >= today && t.due <= addDays(today, 6)).length;
+    if (n > 0) out.push({ character: "weaty", key: weekKey, line: `이번 주 마감 ${n}개` });
   }
 
   return out;

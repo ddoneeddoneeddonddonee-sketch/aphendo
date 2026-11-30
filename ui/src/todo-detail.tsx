@@ -1,10 +1,14 @@
 import { useRef, useState } from "react";
 import { format } from "date-fns";
 import { Maximize2, Plus, X } from "lucide-react";
-import { API, imageUrl } from "./api";
+import { API, imageUrl, type CallNote } from "./api";
+import { SplitTodo } from "./split-todo";
+import { usePet } from "./use-pet";
+import { HistoryList, LinkedCalls, ProgressToggle } from "./todo-activity";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
 import { BrandMark, CompletionCheckbox } from "./brand-mark";
+import type { Change } from "./history";
 
 export type Todo = {
   id: string;
@@ -25,6 +29,11 @@ export type Todo = {
   extra_captures?: string[];
   /** The todo whose completion added this one as a follow-up. */
   parent_id?: string | null;
+  /** Set while the todo is being worked on. Missing from servers before progress tracking. */
+  started_at?: string | null;
+  updated_at?: string | null;
+  /** Oldest first. */
+  history?: Change[];
 };
 export type Repeat = "weekly" | "monthly";
 export const REPEAT_LABEL: Record<Repeat, string> = { weekly: "매주", monthly: "매월" };
@@ -72,6 +81,7 @@ export function TodoDetail({
   onDraft,
   onOpenCapture,
   parent,
+  calls = [],
 }: {
   todo: Todo;
   /** Evidence to show beside the form, first one largest. */
@@ -86,11 +96,13 @@ export function TodoDetail({
   onOpenCapture?: (id: string) => void;
   /** The todo whose completion added this one, when it still exists. */
   parent?: Todo;
+  calls?: CallNote[];
 }) {
   const [initial] = useState(() => ({ ...todo, due: todo.due ?? "" }));
   const [form, setForm] = useState(initial);
   const [zoom, setZoom] = useState(false);
   const [error, setError] = useState("");
+  const splitOn = usePet().extras.split;
   const guard = useGuardedClose(JSON.stringify(form) !== JSON.stringify(initial), onClose);
   const ref = useRef<HTMLFormElement>(null);
   useLayer(guard.request, ref);
@@ -264,6 +276,15 @@ export function TodoDetail({
                 완료 코멘트
                 <p className="mt-1 whitespace-pre-wrap text-sm text-white/80">{todo.done_note}</p>
               </div>
+            )}
+
+            {!isNew && (
+              <>
+                <ProgressToggle todo={todo} onChanged={onChanged} onError={setError} />
+                <LinkedCalls todo={todo} calls={calls} onChanged={onChanged} onError={setError} />
+                {!todo.done && splitOn && <SplitTodo todo={todo} onChanged={onChanged} />}
+                <HistoryList todo={todo} />
+              </>
             )}
 
             {error && <p className="break-words text-xs text-red-300 light:text-red-700">{error}</p>}
