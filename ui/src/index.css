@@ -53,3 +53,8 @@ html.light body { color-scheme: light; }
   .anim-rise { animation: none; }
   .press-squash, .press-squash:active:not(:disabled) { transition: none; transform: none; }
 }
+
+/* Pops in from nothing, overshoots, settles. Plays once, when the element first appears. */
+@keyframes pop-in { 0% { opacity: 0; transform: scale(0); } 60% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+.anim-pop { animation: pop-in 260ms var(--pop) both; }
+@media (prefers-reduced-motion: reduce) { .anim-pop { animation: none; } }

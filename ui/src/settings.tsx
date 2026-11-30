@@ -180,6 +180,19 @@ function PetCharacters() {
           </label>
         ))}
       </div>
+      <p className="mb-1 mt-3 text-xs text-white/50">더 해보기 (기본은 꺼짐)</p>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={pet.extras.miniGlyphs}
+          onChange={(e) => {
+            const next = { ...readPet(), extras: { ...readPet().extras, miniGlyphs: e.target.checked } };
+            writePet(next);
+            setPet(next);
+          }}
+        />
+        할일 옆에 작은 캐릭터 (기한 초과는 노티, 진행 중은 이티)
+      </label>
     </fieldset>
   );
 }
