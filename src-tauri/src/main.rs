@@ -161,8 +161,12 @@ fn show_main(app: AppHandle) -> Result<(), String> {
 const PET_SIZE: (f64, f64) = (240.0, 200.0);
 
 /// Idempotent. The pet sits at the bottom-right of the primary monitor's work area, clear of the taskbar and dock.
+// Async: building a window inside a sync command deadlocks WebView2 on Windows.
 #[tauri::command]
-fn set_pet(app: AppHandle, visible: bool) -> Result<(), String> {
+async fn set_pet(app: AppHandle, visible: bool) -> Result<(), String> {
+    // Async commands run concurrently; two calls must not both find no pet and build two.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let existing = app.get_webview_window("pet");
     if !visible {
         return existing.map_or(Ok(()), |w| w.destroy().map_err(err));
@@ -249,13 +253,10 @@ fn main() {
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![start_snip, frozen_image, finish_snip, check_update, install_update, set_pet, show_main])
-        // With the pet out, closing the main window only hides it, so the pet and the core server keep running.
+        // Closing the main window quits the app, pet included; there is no tray to bring a hidden window back.
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" && window.app_handle().get_webview_window("pet").is_some() {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+            if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
             }
         })
         .setup(|_app| {

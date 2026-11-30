@@ -11,6 +11,8 @@ type Win = {
   innerSize(): Promise<{ width: number; height: number }>;
   scaleFactor(): Promise<number>;
   startDragging(): Promise<void>;
+  cursorPosition(): Promise<{ x: number; y: number }>;
+  setIgnoreCursorEvents(ignore: boolean): Promise<void>;
 };
 type Tauri = {
   core: { invoke(cmd: string): Promise<unknown> };
@@ -282,3 +284,24 @@ const release = (e: PointerEvent) => {
 row.addEventListener("pointerup", release);
 row.addEventListener("pointercancel", release);
 requestAnimationFrame(frame);
+
+// The window is a transparent box around the pets. Clicks on its empty parts must reach whatever is
+// underneath, but an ignoring window gets no pointer events, so the cursor is polled to know when to stop.
+let passing: boolean | null = null;
+const pass = (v: boolean) => {
+  if (passing === v) return;
+  passing = v;
+  win.setIgnoreCursorEvents(v).catch(() => (passing = null));
+};
+setInterval(async () => {
+  if (press || dragging) return pass(false);
+  try {
+    const [c, pos, k] = await Promise.all([win.cursorPosition(), win.outerPosition(), win.scaleFactor()]);
+    const x = (c.x - pos.x) / k, y = (c.y - pos.y) / k;
+    const over = [...row.querySelectorAll(".pet")].some((el) => {
+      const r = el.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    });
+    pass(!over);
+  } catch {}
+}, 100);

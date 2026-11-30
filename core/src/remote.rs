@@ -22,7 +22,7 @@ pub const UNSUPPORTED: &str = "서버가 아직 이 기능을 지원하지 않�
 /// Servers word a missing tool differently ("tool not found", "Unknown tool: x", "Method not found").
 fn missing_tool(msg: &str) -> bool {
     let m = msg.to_lowercase();
-    m.contains("unknown tool") || m.contains("no such tool") || m.contains("method not found") || (m.contains("tool") && m.contains("not found"))
+    ["unknown tool", "no such tool", "tool not found", "method not found"].iter().any(|p| m.contains(p))
 }
 
 /// Connection errors quote the URL; the address is not meant to reach the screen.
@@ -356,8 +356,10 @@ mod tests {
             assert_eq!(call_error(msg), UNSUPPORTED, "{msg}");
         }
         assert!(call_error("connection reset").starts_with("MCP 호출 실패"));
-        let e = parse_result(CallToolResult::error(vec![ContentBlock::text("file not found")])).unwrap_err();
-        assert!(e.starts_with("서버 오류"), "{e}");
+        for msg in ["file not found", "extract tool: template not found"] {
+            let e = parse_result(CallToolResult::error(vec![ContentBlock::text(msg)])).unwrap_err();
+            assert!(e.starts_with("서버 오류"), "{e}");
+        }
     }
 
     #[test]
