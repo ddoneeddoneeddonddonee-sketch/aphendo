@@ -34,11 +34,13 @@ const WALK_PX_PER_S = 55;
 const COLORS: Record<Character, { body: string; shade: string }> = {
   eaty: { body: "#f4a340", shade: "#d9822b" },
   norty: { body: "#e5675f", shade: "#c24a43" },
+  weaty: { body: "#5dbfc9", shade: "#3d9aa6" },
   sophie: { body: "#f08bb4", shade: "#d56a97" },
 };
 const FACES: Record<Character, string> = {
   eaty: `<path d="M27 43 Q32 48 37 43" fill="none" stroke="#3a2a14" stroke-width="2.2" stroke-linecap="round"/>`,
   norty: `<path d="M18 26 L28 30 M46 26 L36 30" stroke="#3a1614" stroke-width="2.6" stroke-linecap="round"/><path d="M27 46 L37 46" stroke="#3a1614" stroke-width="2.4" stroke-linecap="round"/>`,
+  weaty: `<path d="M26 44 Q32 47 38 44" fill="none" stroke="#10383d" stroke-width="2.2" stroke-linecap="round"/><path d="M50 14 L50 26 M44 20 L56 20" stroke="#fff" stroke-width="2.4" stroke-linecap="round" opacity=".85"/>`,
   sophie: `<ellipse cx="19" cy="40" rx="4" ry="2.6" fill="#ffb3cf"/><ellipse cx="45" cy="40" rx="4" ry="2.6" fill="#ffb3cf"/><path d="M27 42 Q32 49 37 42" fill="none" stroke="#5a1f3a" stroke-width="2.2" stroke-linecap="round"/>`,
 };
 const blob = (c: Character) => `
@@ -58,7 +60,9 @@ let settings = readPet();
 function render() {
   settings = readPet();
   row.replaceChildren();
-  CHARACTERS.filter((c) => settings.characters[c]).forEach((c, i) => {
+  const shown = CHARACTERS.filter((c) => settings.characters[c]);
+  row.style.setProperty("--n", String(Math.max(1, shown.length)));
+  shown.forEach((c, i) => {
     const el = document.createElement("div");
     el.className = "pet";
     el.dataset.c = c;

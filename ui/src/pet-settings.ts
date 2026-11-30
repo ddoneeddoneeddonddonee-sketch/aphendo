@@ -1,4 +1,4 @@
-export const CHARACTERS = ["eaty", "norty", "sophie"] as const;
+export const CHARACTERS = ["eaty", "norty", "weaty", "sophie"] as const;
 export type Character = (typeof CHARACTERS)[number];
 
 export type PetSettings = { visible: boolean; characters: Record<Character, boolean> };
@@ -33,4 +33,4 @@ export const writePet = (p: PetSettings) => {
 };
 
 export const PET_KEY = KEY;
-export const CHARACTER_LABEL: Record<Character, string> = { eaty: "이티", norty: "노티", sophie: "쏘피" };
+export const CHARACTER_LABEL: Record<Character, string> = { eaty: "이티", norty: "노티", weaty: "웨티", sophie: "쏘피" };
