@@ -36,3 +36,20 @@ html.light body { color-scheme: light; }
   &:where(.light, .light *):not(:where([data-side="dark"] .side-panel, [data-side="dark"] .side-panel *)) { @slot; }
   &:where([data-side="light"] .side-panel, [data-side="light"] .side-panel *) { @slot; }
 }
+
+/* Motion. Quick feedback runs 150-250ms, things that arrive 300-500ms. "pop" overshoots, "settle" decelerates
+   without bounce. Each effect is switched off under prefers-reduced-motion at the bottom. */
+:root { --pop: cubic-bezier(.34, 1.56, .64, 1); --settle: cubic-bezier(.22, 1, .36, 1); }
+
+/* A list item rises in; --i staggers siblings 50ms apart, capped so a long list does not crawl. */
+@keyframes rise-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+.anim-rise { animation: rise-in 320ms var(--settle) both; animation-delay: calc(min(var(--i, 0), 8) * 50ms); }
+
+/* Press squashes wide and short, release springs back past 1 and settles. */
+.press-squash { transition: transform 220ms var(--pop); }
+.press-squash:active:not(:disabled) { transform: scale(1.06, .92); transition-duration: 90ms; transition-timing-function: var(--settle); }
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-rise { animation: none; }
+  .press-squash, .press-squash:active:not(:disabled) { transition: none; transform: none; }
+}

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { format } from "date-fns";
 import { Maximize2, Plus, X } from "lucide-react";
 import { API, imageUrl, type CallNote } from "./api";
+import { SplitTodo } from "./split-todo";
 import { HistoryList, LinkedCalls, ProgressToggle } from "./todo-activity";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
@@ -279,6 +280,7 @@ export function TodoDetail({
               <>
                 <ProgressToggle todo={todo} onChanged={onChanged} onError={setError} />
                 <LinkedCalls todo={todo} calls={calls} onChanged={onChanged} onError={setError} />
+                {!todo.done && <SplitTodo todo={todo} onChanged={onChanged} />}
                 <HistoryList todo={todo} />
               </>
             )}
