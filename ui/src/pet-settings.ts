@@ -2,7 +2,7 @@ export const CHARACTERS = ["eaty", "norty", "weaty", "sophie"] as const;
 export type Character = (typeof CHARACTERS)[number];
 
 /** Opt-in extras: off until the user turns them on. */
-export type Extras = { miniGlyphs: boolean; chat: boolean };
+export type Extras = { miniGlyphs: boolean; chat: boolean; split: boolean };
 
 export const EYES = ["round", "sleepy", "happy"] as const;
 export const MOUTHS = ["smile", "flat", "open"] as const;
@@ -55,7 +55,7 @@ export function parsePet(raw: string | null): PetSettings {
   return {
     visible: o.visible === true,
     characters: Object.fromEntries(CHARACTERS.map((c) => [c, chars[c] !== false])) as Record<Character, boolean>,
-    extras: { miniGlyphs: extras.miniGlyphs === true, chat: extras.chat === true },
+    extras: { miniGlyphs: extras.miniGlyphs === true, chat: extras.chat === true, split: extras.split === true },
     looks: Object.fromEntries(CHARACTERS.map((c) => [c, parseLook(looks[c], DEFAULT_LOOKS[c])])) as Record<Character, Look>,
   };
 }

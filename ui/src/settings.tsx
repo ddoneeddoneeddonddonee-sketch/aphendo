@@ -162,6 +162,7 @@ function ThemePicker({ value, onChange }: { value: ThemeChoice; onChange: (t: Th
 const EXTRAS: [keyof Extras, string][] = [
   ["miniGlyphs", "할일 옆에 작은 캐릭터 (기한 초과는 노티, 진행 중은 이티)"],
   ["chat", "캐릭터와 대화 패널 (고른 할일의 내용이 AI 서버로 전송됩니다)"],
+  ["split", "노티에게 할일 쪼개기 (할일 내용이 AI 서버로 전송됩니다)"],
 ];
 
 /** Applies at once: the pet window listens for the storage change, so there is nothing to 저장. */

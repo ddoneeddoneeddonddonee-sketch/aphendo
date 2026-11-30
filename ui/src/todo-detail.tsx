@@ -3,6 +3,7 @@ import { format } from "date-fns";
 import { Maximize2, Plus, X } from "lucide-react";
 import { API, imageUrl, type CallNote } from "./api";
 import { SplitTodo } from "./split-todo";
+import { usePet } from "./use-pet";
 import { HistoryList, LinkedCalls, ProgressToggle } from "./todo-activity";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
@@ -101,6 +102,7 @@ export function TodoDetail({
   const [form, setForm] = useState(initial);
   const [zoom, setZoom] = useState(false);
   const [error, setError] = useState("");
+  const splitOn = usePet().extras.split;
   const guard = useGuardedClose(JSON.stringify(form) !== JSON.stringify(initial), onClose);
   const ref = useRef<HTMLFormElement>(null);
   useLayer(guard.request, ref);
@@ -280,7 +282,7 @@ export function TodoDetail({
               <>
                 <ProgressToggle todo={todo} onChanged={onChanged} onError={setError} />
                 <LinkedCalls todo={todo} calls={calls} onChanged={onChanged} onError={setError} />
-                {!todo.done && <SplitTodo todo={todo} onChanged={onChanged} />}
+                {!todo.done && splitOn && <SplitTodo todo={todo} onChanged={onChanged} />}
                 <HistoryList todo={todo} />
               </>
             )}
