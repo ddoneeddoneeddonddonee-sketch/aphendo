@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Aphendo Pet</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; -webkit-user-select: none; }
+      body { font: 12px/1.45 "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif; }
+      #row { position: absolute; left: 0; right: 0; bottom: 6px; display: flex; justify-content: center; gap: 8px; }
+      .pet { width: 64px; height: 64px; cursor: pointer; touch-action: none; }
+      .squash { width: 100%; height: 100%; transform-origin: 50% 100%; transition: transform 300ms cubic-bezier(.34, 1.56, .64, 1); }
+      .pet.pressed .squash { transform: scale(1.1, .9); transition-duration: 140ms; transition-timing-function: cubic-bezier(.22, 1, .36, 1); }
+      .eyes { transform-box: fill-box; transform-origin: center; }
+      .squash svg { width: 100%; height: 100%; overflow: visible; scale: var(--dir, 1) 1; }
+      #row.walking .squash svg { animation: waddle 520ms cubic-bezier(.45, 0, .25, 1) infinite; animation-delay: calc(var(--i) * 90ms); transform-origin: 50% 100%; }
+      @keyframes waddle {
+        0%, 100% { transform: translateY(0) rotate(-3deg); }
+        50% { transform: translateY(-4px) rotate(3deg); }
+      }
+      #bubble {
+        position: absolute; bottom: 80px; left: 8px; max-width: 200px; padding: 7px 10px; border-radius: 12px;
+        background: #fff; color: #23202e; box-shadow: 0 2px 10px rgba(0, 0, 0, .28); word-break: keep-all; overflow-wrap: anywhere;
+        display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
+        opacity: 0; transform: translateY(8px) scale(.6); transform-origin: var(--tail, 50%) 100%; pointer-events: none;
+        transition: opacity 160ms cubic-bezier(.22, 1, .36, 1), transform 200ms cubic-bezier(.22, 1, .36, 1);
+      }
+      #bubble.on {
+        opacity: 1; transform: none;
+        transition: opacity 180ms cubic-bezier(.22, 1, .36, 1) 120ms, transform 320ms cubic-bezier(.34, 1.56, .64, 1) 120ms;
+      }
+      #tail { position: absolute; bottom: 74px; width: 10px; height: 10px; background: #fff; transform: translateX(-50%) rotate(45deg); border-radius: 2px; opacity: 0; transition: opacity 160ms cubic-bezier(.22, 1, .36, 1); pointer-events: none; }
+      #tail.on { opacity: 1; transition-delay: 120ms; }
+      @media (prefers-reduced-motion: reduce) {
+        #bubble, #bubble.on { transform: none; transition: opacity 200ms cubic-bezier(.22, 1, .36, 1); }
+        .squash, .pet.pressed .squash { transform: none; transition: none; }
+        #row.walking .squash svg { animation: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="bubble" role="status"></div>
+    <div id="tail"></div>
+    <div id="row"></div>
+    <script type="module" src="/src/pet.ts"></script>
+  </body>
+</html>
