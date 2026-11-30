@@ -5,6 +5,7 @@ import { API, imageUrl } from "./api";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
 import { BrandMark, CompletionCheckbox } from "./brand-mark";
+import type { Change } from "./history";
 
 export type Todo = {
   id: string;
@@ -25,6 +26,11 @@ export type Todo = {
   extra_captures?: string[];
   /** The todo whose completion added this one as a follow-up. */
   parent_id?: string | null;
+  /** Set while the todo is being worked on. Missing from servers before progress tracking. */
+  started_at?: string | null;
+  updated_at?: string | null;
+  /** Oldest first. */
+  history?: Change[];
 };
 export type Repeat = "weekly" | "monthly";
 export const REPEAT_LABEL: Record<Repeat, string> = { weekly: "매주", monthly: "매월" };

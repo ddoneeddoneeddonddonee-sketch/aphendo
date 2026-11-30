@@ -5,3 +5,5 @@ export const API =
 export type CaptureStatus = { kind: "queued" } | { kind: "running" } | { kind: "done"; added: number; held?: number } | { kind: "failed"; error: string };
 export type Capture = { id: string; image: string; status: CaptureStatus; created_at: string };
 export const imageUrl = (id: string) => `${API}/api/captures/${id}/image`;
+
+export type CallNote = { id: string; who: string; memo: string; created_at: string; /** The todo this memo was linked to. */ todo_id?: string | null };

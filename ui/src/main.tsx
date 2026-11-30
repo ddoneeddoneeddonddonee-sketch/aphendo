@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { addMonths, addWeeks, endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
 import { AlertTriangle, BarChart3, Camera, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, X } from "lucide-react";
-import { API, imageUrl, type Capture } from "./api";
+import { API, imageUrl, type CallNote, type Capture } from "./api";
 import { BrandMark } from "./brand-mark";
 import { readPet, writePet } from "./pet-settings";
 import { configured, fetchConfig, Settings, type ConfigView } from "./settings";
@@ -18,7 +18,6 @@ import { FollowUpTimeline } from "./timeline";
 import { cn } from "@/lib/utils";
 import { FinishTodo, TodoDetail, type Todo } from "./todo-detail";
 
-type CallNote = { id: string; who: string; memo: string; created_at: string };
 type State = { captures: Capture[]; todos: Todo[]; calls?: CallNote[]; pending?: Pending[]; reports?: Report[] };
 type Page = "home" | "stats" | "weekly";
 
