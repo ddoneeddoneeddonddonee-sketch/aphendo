@@ -58,3 +58,12 @@ html.light body { color-scheme: light; }
 @keyframes pop-in { 0% { opacity: 0; transform: scale(0); } 60% { opacity: 1; } 100% { opacity: 1; transform: none; } }
 .anim-pop { animation: pop-in 260ms var(--pop) both; }
 @media (prefers-reduced-motion: reduce) { .anim-pop { animation: none; } }
+
+/* Chat panel. Opening overshoots the edge by a hair and settles (follow-through); closing is a quick ease-in
+   because the user has already decided. */
+.chat-panel { transform: translateX(105%); visibility: hidden; transition: transform 220ms cubic-bezier(.4, 0, 1, 1), visibility 0s linear 220ms; }
+.chat-panel[data-open="true"] { visibility: visible; transform: none; transition: none; animation: panel-in 420ms var(--settle) 60ms both; }
+@keyframes panel-in { 0% { transform: translateX(105%); } 70% { transform: translateX(-1.5%); } 100% { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-panel, .chat-panel[data-open="true"] { animation: none; transition: none; }
+}

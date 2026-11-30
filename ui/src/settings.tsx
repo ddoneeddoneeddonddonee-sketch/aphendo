@@ -3,7 +3,7 @@ import { X } from "lucide-react";
 import { API } from "./api";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
-import { CHARACTERS, CHARACTER_LABEL, readPet, writePet } from "./pet-settings";
+import { CHARACTERS, CHARACTER_LABEL, readPet, writePet, type Extras } from "./pet-settings";
 import { DiscardBar, useGuardedClose } from "./todo-detail";
 import { applyColors, checkContrast, COLOR_LABEL, colorsOf, completionColorsOf, PRESETS, saveTheme, type Colors, type Preset, type ThemeChoice } from "./theme";
 
@@ -158,6 +158,11 @@ function ThemePicker({ value, onChange }: { value: ThemeChoice; onChange: (t: Th
   );
 }
 
+const EXTRAS: [keyof Extras, string][] = [
+  ["miniGlyphs", "할일 옆에 작은 캐릭터 (기한 초과는 노티, 진행 중은 이티)"],
+  ["chat", "캐릭터와 대화 패널 (고른 할일의 내용이 AI 서버로 전송됩니다)"],
+];
+
 /** Applies at once: the pet window listens for the storage change, so there is nothing to 저장. */
 function PetCharacters() {
   const [pet, setPet] = useState(readPet);
@@ -181,18 +186,21 @@ function PetCharacters() {
         ))}
       </div>
       <p className="mb-1 mt-3 text-xs text-white/50">더 해보기 (기본은 꺼짐)</p>
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={pet.extras.miniGlyphs}
-          onChange={(e) => {
-            const next = { ...readPet(), extras: { ...readPet().extras, miniGlyphs: e.target.checked } };
-            writePet(next);
-            setPet(next);
-          }}
-        />
-        할일 옆에 작은 캐릭터 (기한 초과는 노티, 진행 중은 이티)
-      </label>
+      {EXTRAS.map(([key, label]) => (
+        <label key={key} className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={pet.extras[key]}
+            onChange={(e) => {
+              const now = readPet();
+              const next = { ...now, extras: { ...now.extras, [key]: e.target.checked } };
+              writePet(next);
+              setPet(next);
+            }}
+          />
+          {label}
+        </label>
+      ))}
     </fieldset>
   );
 }
