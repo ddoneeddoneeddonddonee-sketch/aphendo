@@ -2,9 +2,10 @@ import { StrictMode, useEffect, useMemo, useRef, useState, type MouseEvent, type
 import { createRoot } from "react-dom/client";
 import { addMonths, addWeeks, endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
-import { AlertTriangle, BarChart3, Camera, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, Minus, NotebookPen, Plus, Settings as Gear, Shrink, X } from "lucide-react";
+import { AlertTriangle, BarChart3, Camera, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, X } from "lucide-react";
 import { API, imageUrl, type Capture } from "./api";
 import { BrandMark } from "./brand-mark";
+import { readPet, writePet } from "./pet-settings";
 import { configured, fetchConfig, Settings, type ConfigView } from "./settings";
 import { MiniCalendar, MonthGrid, WeekBoard, workWeek } from "./calendar";
 import { DuplicateReview, type Pending } from "./duplicates";
@@ -24,7 +25,7 @@ type Page = "home" | "stats" | "weekly";
 declare global {
   interface Window {
     __TAURI__?: {
-      core: { invoke(cmd: string): Promise<unknown> };
+      core: { invoke(cmd: string, args?: object): Promise<unknown> };
       app: { getVersion(): Promise<string> };
       window: {
         getCurrentWindow(): TauriWindow;
@@ -689,6 +690,17 @@ function App() {
   const [dragging, setDragging] = useState(false);
   const [config, setConfig] = useState<ConfigView | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [petOn, setPetOn] = useState(() => readPet().visible);
+  const togglePet = () => {
+    const visible = !petOn;
+    writePet({ ...readPet(), visible });
+    setPetOn(visible);
+    tauri?.core.invoke("set_pet", { visible });
+  };
+  useEffect(() => {
+    if (petOn) tauri?.core.invoke("set_pet", { visible: true });
+    // Restores the saved choice once at startup; later changes go through togglePet.
+  }, []);
   const [theme, setTheme] = useState(readTheme);
 
   // Evidence on hover: shown after a short rest so passing over rows does nothing, kept while the pointer
@@ -1007,6 +1019,11 @@ function App() {
           </button>
         )}
         <UpdateButton />
+        {tauri && (
+          <button className={cn(iconBtn, petOn && "bg-orange-500/15 text-orange-300 light:text-orange-700")} title={petOn ? "Pet 숨기기" : "Pet 보이기"} aria-label={petOn ? "Pet 숨기기" : "Pet 보이기"} aria-pressed={petOn} onClick={togglePet}>
+            <PawPrint size={17} />
+          </button>
+        )}
         <button className={iconBtn} title="오늘 할일만 작게 보기" aria-label="작게 보기" onClick={() => compactMode(true)}>
           <Shrink size={17} />
         </button>

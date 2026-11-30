@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { API } from "./api";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
+import { CHARACTERS, CHARACTER_LABEL, readPet, writePet } from "./pet-settings";
 import { DiscardBar, useGuardedClose } from "./todo-detail";
 import { applyColors, checkContrast, COLOR_LABEL, colorsOf, completionColorsOf, PRESETS, saveTheme, type Colors, type Preset, type ThemeChoice } from "./theme";
 
@@ -157,6 +158,32 @@ function ThemePicker({ value, onChange }: { value: ThemeChoice; onChange: (t: Th
   );
 }
 
+/** Applies at once: the pet window listens for the storage change, so there is nothing to 저장. */
+function PetCharacters() {
+  const [pet, setPet] = useState(readPet);
+  return (
+    <fieldset className="mb-4 border-b border-white/[0.08] pb-4">
+      <legend className="mb-1 text-sm font-semibold">Pet 캐릭터</legend>
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+        {CHARACTERS.map((c) => (
+          <label key={c} className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={pet.characters[c]}
+              onChange={(e) => {
+                const next = { ...readPet(), characters: { ...pet.characters, [c]: e.target.checked } };
+                writePet(next);
+                setPet(next);
+              }}
+            />
+            {CHARACTER_LABEL[c]}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 export function Settings({
   config,
   theme,
@@ -238,6 +265,7 @@ export function Settings({
           </div>
         )}
         <ThemePicker value={draft} onChange={setDraft} />
+        <PetCharacters />
         <Update />
         <label className="mb-3 block text-xs text-white/50">
           토큰
