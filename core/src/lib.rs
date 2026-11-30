@@ -58,7 +58,7 @@ pub fn router(dir: PathBuf) -> std::io::Result<Router> {
         .route("/api/captures/{id}/retry", post(retry_capture))
         .route("/api/todos", post(add_todo))
         .route("/api/calls", post(add_call))
-        .route("/api/calls/{id}", axum::routing::delete(delete_call))
+        .route("/api/calls/{id}", patch(link_call).delete(delete_call))
         .route("/api/todos/{id}", patch(patch_todo).delete(delete_todo))
         .route("/api/todos/{id}/finish", post(finish_todo))
         .route("/api/pending/{id}/resolve", post(resolve_pending))
@@ -177,7 +177,10 @@ async fn add_todo(State(app): State<App>, Json(p): Json<store::NewTodo>) -> ApiR
     if p.priority > 3 {
         return Err((StatusCode::BAD_REQUEST, "중요도는 0~3".into()));
     }
-    match app.store.add_todo(p.todo, p.priority, p.repeat).map_err(internal)? {
+    if p.parent_id.as_deref().is_some_and(|id| !app.store.has_todo(id)) {
+        return Err((StatusCode::BAD_REQUEST, "없는 상위 할일".into()));
+    }
+    match app.store.add_todo(p.todo, p.priority, p.repeat, p.parent_id).map_err(internal)? {
         Some(store::Added::Todo(t)) => Ok((StatusCode::CREATED, Json(t)).into_response()),
         // Looks like a listed todo: parked for the user to compare, answered with 202.
         Some(store::Added::Held(p)) => Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "pending": p }))).into_response()),
@@ -263,10 +266,27 @@ struct NewCall {
     who: String,
     #[serde(default)]
     memo: String,
+    #[serde(default)]
+    todo_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CallLink {
+    todo_id: Option<String>,
+}
+
+async fn link_call(State(app): State<App>, Path(id): Path<String>, Json(p): Json<CallLink>) -> ApiResult {
+    match app.store.set_call_todo(&id, p.todo_id).map_err(internal)? {
+        true => Ok(StatusCode::NO_CONTENT.into_response()),
+        false => Err((StatusCode::NOT_FOUND, "없는 메모이거나 없는 할일".into())),
+    }
 }
 
 async fn add_call(State(app): State<App>, Json(p): Json<NewCall>) -> ApiResult {
-    match app.store.add_call(&p.who, &p.memo).map_err(internal)? {
+    if p.todo_id.as_deref().is_some_and(|id| !app.store.has_todo(id)) {
+        return Err((StatusCode::BAD_REQUEST, "없는 할일".into()));
+    }
+    match app.store.add_call(&p.who, &p.memo, p.todo_id).map_err(internal)? {
         Some(n) => Ok((StatusCode::CREATED, Json(n)).into_response()),
         None => Err((StatusCode::BAD_REQUEST, "통화 상대나 메모를 입력하세요".into())),
     }
@@ -311,6 +331,20 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{header, Request, StatusCode};
     use tower::ServiceExt;
+
+    fn json_req(method: &str, uri: &str, body: serde_json::Value) -> Request<Body> {
+        Request::builder().method(method).uri(uri).header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap()
+    }
+
+    async fn state(app: &axum::Router) -> serde_json::Value {
+        serde_json::from_str(&send(app, Request::get("/api/state").body(Body::empty()).unwrap()).await.1).unwrap()
+    }
+
+    async fn add(app: &axum::Router, body: serde_json::Value) -> String {
+        let (s, b) = send(app, json_req("POST", "/api/todos", body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        serde_json::from_str::<serde_json::Value>(&b).unwrap()["id"].as_str().unwrap().to_string()
+    }
 
     async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, String) {
         let res = app.clone().oneshot(req).await.unwrap();
@@ -371,5 +405,32 @@ mod tests {
             let res = app.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn calls_link_to_todos_over_http() {
+        let app = super::router(std::env::temp_dir().join(format!("ct-call-{}", super::store::new_id()))).unwrap();
+        let t = add(&app, serde_json::json!({ "title": "견적 회신" })).await;
+        let child = add(&app, serde_json::json!({ "title": "견적 초안", "parent_id": t })).await;
+        let (s, _) = send(&app, json_req("POST", "/api/todos", serde_json::json!({ "title": "x", "parent_id": "nope" }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _) = send(&app, json_req("POST", "/api/calls", serde_json::json!({ "who": "김", "todo_id": "nope" }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+
+        let (s, body) = send(&app, json_req("POST", "/api/calls", serde_json::json!({ "who": "김과장", "memo": "견적", "todo_id": t }))).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let call = serde_json::from_str::<serde_json::Value>(&body).unwrap();
+        assert_eq!(call["todo_id"], t.as_str());
+        let uri = format!("/api/calls/{}", call["id"].as_str().unwrap());
+        let (s, _) = send(&app, json_req("PATCH", &uri, serde_json::json!({ "todo_id": null }))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let st = state(&app).await;
+        assert_eq!(st["calls"][0]["todo_id"], serde_json::Value::Null);
+        let parent = st["todos"].as_array().unwrap().iter().find(|x| x["id"] == t.as_str()).unwrap();
+        let kinds: Vec<_> = parent["history"].as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["split", "call_linked"]);
+        assert_eq!(parent["history"][0]["child_ids"], serde_json::json!([child]));
+        let (s, _) = send(&app, json_req("PATCH", "/api/calls/nope", serde_json::json!({ "todo_id": null }))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
     }
 }

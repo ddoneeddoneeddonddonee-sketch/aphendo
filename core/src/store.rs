@@ -189,6 +189,9 @@ pub struct NewTodo {
     pub priority: u8,
     #[serde(default)]
     pub repeat: Option<Repeat>,
+    /// Makes this a step of an existing todo, as when adopting an AI split.
+    #[serde(default)]
+    pub parent_id: Option<String>,
 }
 
 /// Sets `slot` and queues an `Edited` entry when the value differs.
@@ -271,6 +274,8 @@ pub struct CallNote {
     pub who: String,
     pub memo: String,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub todo_id: Option<String>,
 }
 
 /// Marks `d.todos[i]` done; a repeating todo adds its next occurrence. No-op when already done.
@@ -289,6 +294,20 @@ fn check_off(d: &mut Data, i: usize, at: DateTime<Utc>) {
     if !d.todos.iter().any(|o| !o.done && o.title == next.title && o.due == next.due) {
         d.todos.push(next);
     }
+}
+
+fn link_call(d: &mut Data, call_id: &str, todo_id: Option<String>) -> bool {
+    let Some(c) = d.calls.iter_mut().find(|c| c.id == call_id) else { return false };
+    let Some(todo_id) = todo_id else {
+        c.todo_id = None;
+        return true;
+    };
+    let Some(t) = d.todos.iter_mut().find(|t| t.id == todo_id) else { return false };
+    if c.todo_id.as_ref() != Some(&todo_id) {
+        c.todo_id = Some(todo_id);
+        t.log(Utc::now(), ChangeKind::CallLinked { call_id: call_id.into() });
+    }
+    true
 }
 
 fn normalize(title: &str) -> String {
@@ -472,10 +491,23 @@ impl Store {
     }
 
     /// A todo with no capture behind it, held for review when it looks like a listed one. None when the title is blank.
-    pub fn add_todo(&self, item: ExtractedTodo, priority: u8, repeat: Option<Repeat>) -> std::io::Result<Option<Added>> {
+    /// With `parent_id`, an added todo is logged on the parent as a split step.
+    pub fn add_todo(&self, item: ExtractedTodo, priority: u8, repeat: Option<Repeat>, parent_id: Option<String>) -> std::io::Result<Option<Added>> {
         let Some(title) = clean(Some(item.title.clone())) else { return Ok(None) };
-        let todo = Todo { priority, repeat, ..Todo::new("", title, item) };
-        self.mutate(|d| Some(add_or_hold(d, todo)))
+        let todo = Todo { priority, repeat, parent_id, ..Todo::new("", title, item) };
+        self.mutate(|d| {
+            let added = add_or_hold(d, todo);
+            if let Added::Todo(child) = &added {
+                if let Some(parent) = child.parent_id.as_ref().and_then(|p| d.todos.iter_mut().find(|t| &t.id == p)) {
+                    parent.log(Utc::now(), ChangeKind::Split { child_ids: vec![child.id.clone()] });
+                }
+            }
+            Some(added)
+        })
+    }
+
+    pub fn has_todo(&self, id: &str) -> bool {
+        self.data.lock().unwrap().todos.iter().any(|t| t.id == id)
     }
 
     /// Applies the user's call on a held todo. False when it or the todo to attach to is gone.
@@ -610,15 +642,26 @@ impl Store {
         })
     }
 
-    /// None when both fields are blank.
-    pub fn add_call(&self, who: &str, memo: &str) -> std::io::Result<Option<CallNote>> {
+    /// None when both fields are blank. A `todo_id` that matches no todo is stored unlinked.
+    pub fn add_call(&self, who: &str, memo: &str, todo_id: Option<String>) -> std::io::Result<Option<CallNote>> {
         let (who, memo) = (who.trim().to_string(), memo.trim().to_string());
         if who.is_empty() && memo.is_empty() {
             return Ok(None);
         }
-        let note = CallNote { id: new_id(), who, memo, created_at: Utc::now() };
-        self.mutate(|d| d.calls.push(note.clone()))?;
+        let mut note = CallNote { id: new_id(), who, memo, created_at: Utc::now(), todo_id: None };
+        self.mutate(|d| {
+            d.calls.push(note.clone());
+            if let Some(todo_id) = todo_id {
+                link_call(d, &note.id, Some(todo_id));
+            }
+            note = d.calls.last().unwrap().clone();
+        })?;
         Ok(Some(note))
+    }
+
+    /// Links the call to a todo, or unlinks it with None. False when the call or the todo is gone.
+    pub fn set_call_todo(&self, call_id: &str, todo_id: Option<String>) -> std::io::Result<bool> {
+        self.mutate(|d| link_call(d, call_id, todo_id))
     }
 
     pub fn delete_call(&self, id: &str) -> std::io::Result<bool> {
@@ -691,8 +734,8 @@ mod tests {
     #[test]
     fn manual_todo_needs_a_title_and_survives_completion() {
         let s = Store::open(&tmp()).unwrap();
-        assert!(s.add_todo(item("  "), 0, None).unwrap().is_none());
-        let t = added(s.add_todo(ExtractedTodo { title: " 주간 보고 ".into(), sender: Some("팀장".into()), ..Default::default() }, 2, None).unwrap());
+        assert!(s.add_todo(item("  "), 0, None, None).unwrap().is_none());
+        let t = added(s.add_todo(ExtractedTodo { title: " 주간 보고 ".into(), sender: Some("팀장".into()), ..Default::default() }, 2, None, None).unwrap());
         assert_eq!((t.title.as_str(), t.capture_id.as_str(), t.priority), ("주간 보고", "", 2));
         s.update_todo(&t.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap();
         assert!(s.snapshot().todos.iter().any(|x| x.id == t.id && x.done), "completing keeps the record");
@@ -702,7 +745,7 @@ mod tests {
     fn checking_off_a_repeating_todo_adds_the_next_one() {
         let s = Store::open(&tmp()).unwrap();
         let due = NaiveDate::from_ymd_opt(2026, 1, 31);
-        let t = added(s.add_todo(ExtractedTodo { title: "월간 보고".into(), due, ..Default::default() }, 1, Some(Repeat::Monthly)).unwrap());
+        let t = added(s.add_todo(ExtractedTodo { title: "월간 보고".into(), due, ..Default::default() }, 1, Some(Repeat::Monthly), None).unwrap());
         let done = || TodoPatch { done: Some(true), ..Default::default() };
         s.update_todo(&t.id, done()).unwrap();
         s.update_todo(&t.id, TodoPatch { done: Some(false), ..Default::default() }).unwrap();
@@ -711,7 +754,7 @@ mod tests {
         assert_eq!(open.len(), 1, "re-checking does not stack copies");
         assert_eq!((open[0].due, open[0].priority, open[0].repeat), (NaiveDate::from_ymd_opt(2026, 2, 28), 1, Some(Repeat::Monthly)));
 
-        let w = added(s.add_todo(ExtractedTodo { title: "주간업무보고".into(), due: NaiveDate::from_ymd_opt(2026, 10, 30), ..Default::default() }, 0, Some(Repeat::Weekly)).unwrap());
+        let w = added(s.add_todo(ExtractedTodo { title: "주간업무보고".into(), due: NaiveDate::from_ymd_opt(2026, 10, 30), ..Default::default() }, 0, Some(Repeat::Weekly), None).unwrap());
         s.update_todo(&w.id, done()).unwrap();
         assert!(s.snapshot().todos.iter().any(|x| !x.done && x.due == NaiveDate::from_ymd_opt(2026, 11, 6)));
         let off: TodoPatch = serde_json::from_str(r#"{"repeat":null}"#).unwrap();
@@ -724,7 +767,7 @@ mod tests {
     fn finishing_keeps_the_note_and_opens_follow_ups() {
         let s = Store::open(&tmp()).unwrap();
         let item = ExtractedTodo { title: "예산 보고".into(), sender: Some("기획처".into()), due: NaiveDate::from_ymd_opt(2026, 11, 5), ..Default::default() };
-        let t = added(s.add_todo(item, 2, None).unwrap());
+        let t = added(s.add_todo(item, 2, None, None).unwrap());
         let f: Finish = serde_json::from_str(r#"{"done_on":"2026-11-02","note":" 결재 완료, 증빙 추가 요청 받음 ","follow_ups":[{"title":"증빙 제출","due":"2026-11-09","sender":"기획처","priority":1},{"title":" "}]}"#).unwrap();
         assert!(s.finish_todo(&t.id, f).unwrap());
         let d = s.snapshot();
@@ -779,10 +822,10 @@ mod tests {
     fn a_repeating_todos_next_round_is_not_a_duplicate() {
         let s = Store::open(&tmp()).unwrap();
         let weekly = ExtractedTodo { title: "주간업무보고".into(), due: due(11, 6), detail: Some("팀 공유폴더에 업로드".into()), ..Default::default() };
-        added(s.add_todo(weekly.clone(), 0, Some(Repeat::Weekly)).unwrap());
+        added(s.add_todo(weekly.clone(), 0, Some(Repeat::Weekly), None).unwrap());
         let next = ExtractedTodo { due: due(11, 13), ..weekly.clone() };
-        assert!(matches!(s.add_todo(next, 0, None).unwrap(), Some(Added::Todo(_))), "next week's round is added");
-        assert!(matches!(s.add_todo(weekly, 0, None).unwrap(), Some(Added::Held(_))), "the same round again is held");
+        assert!(matches!(s.add_todo(next, 0, None, None).unwrap(), Some(Added::Todo(_))), "next week's round is added");
+        assert!(matches!(s.add_todo(weekly, 0, None, None).unwrap(), Some(Added::Held(_))), "the same round again is held");
     }
 
     #[test]
@@ -799,7 +842,7 @@ mod tests {
     #[test]
     fn report_items_cover_the_done_span_and_up_to_the_planned_end() {
         let s = Store::open(&tmp()).unwrap();
-        let add = |title: &str, d| added(s.add_todo(ExtractedTodo { title: title.into(), due: d, ..Default::default() }, 0, None).unwrap());
+        let add = |title: &str, d| added(s.add_todo(ExtractedTodo { title: title.into(), due: d, ..Default::default() }, 0, None, None).unwrap());
         let finished = add("예산 보고", due(11, 10));
         let f: Finish = serde_json::from_str(r#"{"done_on":"2026-11-11","note":"결재 완료"}"#).unwrap();
         s.finish_todo(&finished.id, f).unwrap();
@@ -831,8 +874,8 @@ mod tests {
     fn call_notes_add_and_delete() {
         let dir = tmp();
         let s = Store::open(&dir).unwrap();
-        assert!(s.add_call(" ", "").unwrap().is_none());
-        let n = s.add_call(" 김과장 ", "견적 내일까지").unwrap().unwrap();
+        assert!(s.add_call(" ", "", None).unwrap().is_none());
+        let n = s.add_call(" 김과장 ", "견적 내일까지", None).unwrap().unwrap();
         assert_eq!(n.who, "김과장");
         assert_eq!(Store::open(&dir).unwrap().snapshot().calls.len(), 1, "persists");
         assert!(s.delete_call(&n.id).unwrap());
@@ -870,6 +913,7 @@ mod tests {
         let t1 = todo_of(&s, "t1");
         assert_eq!((t1.done, t1.priority, t1.extra_captures.clone(), t1.started_at, t1.updated_at), (true, 2, vec!["c0".to_string()], None, None));
         assert!(t1.history.is_empty());
+        assert_eq!(s.snapshot().calls[0].todo_id, None);
 
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("store.json")).unwrap()).unwrap();
         for (i, before) in old["todos"].as_array().unwrap().iter().enumerate() {
@@ -885,7 +929,7 @@ mod tests {
     #[test]
     fn editing_logs_one_entry_per_changed_field_and_nothing_when_unchanged() {
         let s = Store::open(&tmp()).unwrap();
-        let t = added(s.add_todo(ExtractedTodo { title: "보고서".into(), due: due(11, 5), ..Default::default() }, 1, None).unwrap());
+        let t = added(s.add_todo(ExtractedTodo { title: "보고서".into(), due: due(11, 5), ..Default::default() }, 1, None, None).unwrap());
         assert!(todo_of(&s, &t.id).history.is_empty() && todo_of(&s, &t.id).updated_at.is_none(), "creating is not an edit");
 
         let same: TodoPatch = serde_json::from_str(r#"{"title":" 보고서 ","priority":1,"due":"2026-11-05","detail":null,"repeat":null}"#).unwrap();
@@ -908,7 +952,7 @@ mod tests {
     #[test]
     fn starting_pausing_finishing_and_reopening_are_logged_in_order() {
         let s = Store::open(&tmp()).unwrap();
-        let t = added(s.add_todo(item("보고서"), 0, None).unwrap());
+        let t = added(s.add_todo(item("보고서"), 0, None, None).unwrap());
         let patch = |json: &str| s.update_todo(&t.id, serde_json::from_str(json).unwrap()).unwrap();
         patch(r#"{"in_progress":true}"#);
         patch(r#"{"in_progress":true}"#);
@@ -932,11 +976,40 @@ mod tests {
     #[test]
     fn the_next_round_of_a_repeating_todo_starts_with_a_clean_history() {
         let s = Store::open(&tmp()).unwrap();
-        let t = added(s.add_todo(ExtractedTodo { title: "주간 보고".into(), due: due(11, 6), ..Default::default() }, 0, Some(Repeat::Weekly)).unwrap());
+        let t = added(s.add_todo(ExtractedTodo { title: "주간 보고".into(), due: due(11, 6), ..Default::default() }, 0, Some(Repeat::Weekly), None).unwrap());
         s.update_todo(&t.id, serde_json::from_str(r#"{"in_progress":true}"#).unwrap()).unwrap();
         s.update_todo(&t.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap();
         let next = s.snapshot().todos.into_iter().find(|x| x.id != t.id).unwrap();
         assert!(next.history.is_empty() && next.started_at.is_none() && next.updated_at.is_none());
+    }
+
+    #[test]
+    fn a_call_links_to_a_todo_once_and_unlinks() {
+        let s = Store::open(&tmp()).unwrap();
+        let t = added(s.add_todo(item("견적 회신"), 0, None, None).unwrap());
+        let other = added(s.add_todo(item("교육 이수"), 0, None, None).unwrap());
+        let call = s.add_call("김과장", "견적 내일까지", Some(t.id.clone())).unwrap().unwrap();
+        assert_eq!(call.todo_id.as_deref(), Some(t.id.as_str()));
+        assert_eq!(kinds(&todo_of(&s, &t.id)), vec![ChangeKind::CallLinked { call_id: call.id.clone() }]);
+
+        assert!(s.set_call_todo(&call.id, Some(t.id.clone())).unwrap());
+        assert_eq!(todo_of(&s, &t.id).history.len(), 1, "relinking the same todo logs nothing");
+        assert!(s.set_call_todo(&call.id, Some(other.id.clone())).unwrap());
+        assert_eq!(kinds(&todo_of(&s, &other.id)).len(), 1);
+        assert!(s.set_call_todo(&call.id, None).unwrap());
+        assert_eq!(s.snapshot().calls[0].todo_id, None);
+        assert!(!s.set_call_todo(&call.id, Some("nope".into())).unwrap(), "unknown todo");
+        assert!(!s.set_call_todo("nope", None).unwrap(), "unknown call");
+    }
+
+    #[test]
+    fn a_hand_added_step_points_at_its_parent_and_is_logged_there() {
+        let s = Store::open(&tmp()).unwrap();
+        let parent = added(s.add_todo(item("보고서"), 0, None, None).unwrap());
+        let step = added(s.add_todo(item("자료 모으기"), 0, None, Some(parent.id.clone())).unwrap());
+        assert_eq!(step.parent_id.as_deref(), Some(parent.id.as_str()));
+        assert_eq!(kinds(&todo_of(&s, &parent.id)), vec![ChangeKind::Split { child_ids: vec![step.id.clone()] }]);
+        assert!(todo_of(&s, &step.id).history.is_empty());
     }
 
     #[test]
