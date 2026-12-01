@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronsUpDown, Ellipsis, ListTodo, Plus, Undo2, Workflow, X } from "lucide-react";
+import { ChevronsUpDown, Ellipsis, FileText, FileUp, ListTodo, Plus, Undo2, Workflow, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { API } from "./api";
 import { useLayer } from "./layer";
 import { send } from "./project-api";
+import { ProjectDraftDialog } from "./project-draft";
 import { ProjectEdit } from "./project-edit";
 import { ProjectMap } from "./project-map";
 import { currentStages, locate, stageLines, stageStates, tasksOf, type Project } from "./projects";
@@ -38,7 +40,8 @@ const readSelected = () => {
 
 const field = "w-full rounded-sm border border-white/[0.15] bg-white/[0.04] px-2 py-1.5 text-sm text-white outline-none focus:border-orange-500/70";
 
-export function ProjectPage({ projects, todos, onChanged }: { projects: Project[]; todos: Todo[]; onChanged: () => Promise<void> | void }) {
+/** `doc`: a document dropped or picked to draft a project from; the draft dialog is open while it is set. */
+export function ProjectPage({ projects, todos, onChanged, doc, onDoc }: { projects: Project[]; todos: Todo[]; onChanged: () => Promise<void> | void; doc: File | null; onDoc: (f: File | null) => void }) {
   const [selected, setSelected] = useState(readSelected);
   const project = projects.find((p) => p.id === selected) ?? projects[0];
   const select = (id: string) => {
@@ -109,7 +112,35 @@ export function ProjectPage({ projects, todos, onChanged }: { projects: Project[
         <button type="button" onClick={() => setCreating(!creating)} aria-expanded={creating} className="press-squash inline-flex items-center gap-1 rounded-full border border-dashed border-white/25 px-3 py-1 text-sm text-white/75 hover:bg-white/[0.06]">
           <Plus size={14} aria-hidden /> 새 프로젝트
         </button>
+        <label title="계획 문서(PDF·HWP·HWPX)를 넣으면 AI가 단계와 업무 초안을 만듭니다. 끌어다 놓아도 됩니다." className="press-squash inline-flex cursor-pointer items-center gap-1 rounded-full border border-dashed border-white/25 px-3 py-1 text-sm text-white/75 focus-within:border-orange-500/70 hover:bg-white/[0.06]">
+          <FileUp size={14} aria-hidden /> 문서로 만들기
+          <input
+            type="file"
+            accept=".pdf,.hwpx,.hwp"
+            className="sr-only"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) onDoc(f);
+            }}
+          />
+        </label>
       </div>
+
+      {doc && (
+        <ProjectDraftDialog
+          key={`${doc.name}:${doc.lastModified}:${doc.size}`}
+          file={doc}
+          onClose={() => onDoc(null)}
+          onCreated={async (p, count) => {
+            onDoc(null);
+            await onChanged();
+            select(p.id);
+            setCreating(false);
+            setToast({ text: `‘${p.name}’ 프로젝트를 만들었습니다 · 업무 ${count}개` });
+          }}
+        />
+      )}
 
       {creating && (
         <NewProject
@@ -133,6 +164,7 @@ export function ProjectPage({ projects, todos, onChanged }: { projects: Project[
           <div className="rounded-lg border border-dashed border-white/[0.18] p-6 text-sm text-white/70">
             <p className="font-semibold text-white/90">아직 프로젝트가 없습니다.</p>
             <p className="mt-1">여러 단계를 거치는 업무를 단계별로 묶어 관리합니다. 프로젝트 업무는 할 일 목록·캘린더의 할일과 같은 항목입니다.</p>
+            <p className="mt-1">계획 문서(PDF·HWP·HWPX)를 이 화면에 끌어다 놓거나 ‘문서로 만들기’로 고르면 단계와 업무 초안을 만들어 줍니다.</p>
             <button type="button" className="press-squash mt-3 rounded-sm bg-orange-500 px-3 py-1.5 text-sm font-medium text-[#fff] hover:bg-orange-600" onClick={() => setCreating(true)}>
               첫 프로젝트 만들기
             </button>
@@ -289,6 +321,17 @@ function ProjectHeader({ project, byId, run, onDeleted }: { project: Project; by
           </HeaderMenu>
         )}
       </div>
+      {project.source && (
+        <a
+          href={`${API}/api/projects/${project.id}/source`}
+          download={project.source.filename}
+          title="근거 문서 내려받기"
+          className="inline-flex max-w-full basis-full items-center gap-1 text-xs text-white/65 hover:text-orange-300 hover:underline light:hover:text-orange-700"
+        >
+          <FileText size={13} aria-hidden className="shrink-0" />
+          <span className="truncate">근거 문서: {project.source.filename}</span>
+        </a>
+      )}
     </div>
   );
 }

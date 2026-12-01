@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fromWire } from "./draft.ts";
 import { currentStages, locate, records, stageLines, stageStates, step, summary, tasksOf, type Project } from "./projects.ts";
 
 const open = (id: string) => ({ id, done: false });
@@ -51,3 +52,21 @@ assert.deepEqual(records({}, "all"), [], "todos from before records have none");
 
 assert.deepEqual(stageLines(" 계획·공고 \n\n신청서 접수\n  "), ["계획·공고", "신청서 접수"]);
 console.log("projects ok");
+
+{
+  const ax = fromWire(
+    {
+      name: "AX브릿지",
+      stages: [
+        { name: "사전 요구도 조사", tasks: [{ title: "요구도 조사", due: "2026-07-10", detail: null }] },
+        { name: "교과목 개발 및 정산", tasks: [{ title: "교과목 개발", due: "2026-08-19", detail: null }, { title: "중간 점검", due: "2026-08-31", detail: null }, { title: "정산 서류 제출", due: "2026-12-31", detail: null }] },
+        { name: "결과 보고", tasks: [{ title: "결과 보고서", due: "2027-01-15", detail: null }] },
+      ],
+    },
+    "2026-12-01",
+  );
+  const todos = ax.stages.flatMap((s) => s.tasks).map((t) => ({ id: t.key, done: t.done }));
+  const project: Project = { id: "ax", name: ax.name, created_at: "", stages: ax.stages.map((s) => ({ id: s.key, name: s.name, todo_ids: s.tasks.map((t) => t.key) })) };
+  const now = currentStages(project, new Map(todos.map((t) => [t.id, t])));
+  assert.deepEqual(now.map((id) => project.stages.find((s) => s.id === id)?.name), ["교과목 개발 및 정산"], "past-due tasks created done leave the stage in progress as current");
+}

@@ -5,7 +5,9 @@ export type CheckItem = { id: string; text: string; done: boolean };
 export type Note = { id: string; at: string; text: string; edited_at?: string | null; deleted?: boolean };
 /** `todo_ids`: the work between this stage and the next, in display order. */
 export type Stage = { id: string; name: string; todo_ids: string[] };
-export type Project = { id: string; name: string; created_at: string; stages: Stage[]; notes?: Note[] };
+/** The document a project was drafted from; `stored_as` is relative to the data dir. */
+export type SourceDoc = { filename: string; stored_as: string; added_at: string };
+export type Project = { id: string; name: string; created_at: string; stages: Stage[]; notes?: Note[]; source?: SourceDoc };
 
 type Task = { id: string; done: boolean };
 
