@@ -27,9 +27,12 @@ fn missing_tool(msg: &str) -> bool {
 
 /// Connection errors quote the URL; the address is not meant to reach the screen.
 fn redact(e: impl std::fmt::Display) -> String {
-    let url = mcp_url();
-    let host = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
-    let s = e.to_string().replace(&url, "서버");
+    redact_url(&mcp_url(), e.to_string())
+}
+
+fn redact_url(url: &str, e: String) -> String {
+    let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    let s = e.replace(url, "서버");
     if host.is_empty() { s } else { s.replace(&host, "서버") }
 }
 
@@ -355,7 +358,7 @@ mod tests {
     #[test]
     fn errors_never_show_the_server_address() {
         let e = format!("error sending request for url ({MCP_URL}): dns error for {}", "capture-mcp.146.56.113.33.sslip.io");
-        let shown = redact(e);
+        let shown = redact_url(MCP_URL, e);
         assert!(!shown.contains("146.56"), "{shown}");
     }
 
