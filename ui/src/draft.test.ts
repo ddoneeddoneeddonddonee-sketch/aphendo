@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { edit, fromWire, isDocument, problem, taskCount, toWire } from "./draft.ts";
+import { edit, fromWire, hasDone, isDocument, problem, taskCount, todayLocal, toWire } from "./draft.ts";
 
 const wire = {
   name: "AX브릿지",
@@ -11,9 +11,22 @@ const wire = {
 };
 const names = (d: ReturnType<typeof fromWire>) => d.stages.map((s) => `${s.name}:${s.tasks.map((t) => t.title).join(",")}`);
 
-let d = fromWire(wire);
-assert.deepEqual(toWire(d), wire, "an untouched draft goes back as it came");
+const TODAY = "2026-12-01";
+let d = fromWire(wire, TODAY);
+const withDone = (w: typeof wire, flags: boolean[]) => ({ ...w, stages: w.stages.map((s) => ({ ...s, tasks: s.tasks.map((t) => ({ ...t, done: flags.shift()! })) })) });
+assert.deepEqual(toWire(d), withDone(wire, [true, false, true]), "an untouched draft goes back as it came, with past-due tasks marked done");
 assert.equal(taskCount(d), 3);
+
+const edge = fromWire({ name: "n", stages: [{ name: "s", tasks: [{ title: "어제", due: "2026-11-30", detail: null }, { title: "오늘", due: TODAY, detail: null }, { title: "내일", due: "2026-12-02", detail: null }, { title: "없음", due: null, detail: null }] }] }, TODAY);
+assert.deepEqual(edge.stages[0].tasks.map((t) => t.done), [true, false, false, false], "only a due date before today starts done");
+assert.equal(hasDone(edge), true);
+assert.equal(hasDone(fromWire(wire, "2026-01-01")), false, "nothing past due, nothing pre-checked");
+assert.equal(todayLocal(new Date(2026, 0, 5, 23, 59)), "2026-01-05", "local calendar date, zero padded");
+let toggled = edit.task(edge, 0, 0, { done: false });
+toggled = edit.task(toggled, 0, 2, { done: true });
+assert.deepEqual(toggled.stages[0].tasks.map((t) => t.done), [false, false, true, false], "ticking is an ordinary edit");
+assert.deepEqual(toWire(toggled).stages[0].tasks.map((t) => t.done), [false, false, true, false], "the choice goes out with the import");
+assert.equal(taskCount(toggled), 4, "done tasks still count");
 
 d = edit.moveTask(d, 1, 1, 2);
 d = edit.moveStage(d, 2, -1);

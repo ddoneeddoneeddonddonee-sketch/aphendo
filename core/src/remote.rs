@@ -274,6 +274,9 @@ pub struct DraftTask {
     pub due: Option<NaiveDate>,
     #[serde(default)]
     pub detail: Option<String>,
+    /// Set only by the user's confirmed draft, never by the AI.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
 fn lenient_date<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NaiveDate>, D::Error> {
@@ -285,7 +288,7 @@ impl ProjectDraft {
     /// Trimmed, without blank stages or tasks.
     fn tidy(self) -> Self {
         let stages = self.stages.into_iter().filter_map(|s| {
-            let tasks = s.tasks.into_iter().filter_map(|t| Some(DraftTask { title: nonempty(Some(t.title))?, due: t.due, detail: nonempty(t.detail) })).collect();
+            let tasks = s.tasks.into_iter().filter_map(|t| Some(DraftTask { title: nonempty(Some(t.title))?, due: t.due, detail: nonempty(t.detail), done: false })).collect();
             Some(DraftStage { name: nonempty(Some(s.name))?, tasks })
         });
         ProjectDraft { name: self.name.trim().to_string(), stages: stages.collect() }
@@ -425,7 +428,7 @@ mod tests {
             { "name": "정산" }
         ]}));
         let d = parse_payload::<ProjectDraft>(r, "name/stages").unwrap().tidy();
-        let task = |title: &str, due, detail: Option<&str>| DraftTask { title: title.into(), due, detail: detail.map(Into::into) };
+        let task = |title: &str, due, detail: Option<&str>| DraftTask { title: title.into(), due, detail: detail.map(Into::into), done: false };
         assert_eq!(
             d,
             ProjectDraft {

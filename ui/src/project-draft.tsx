@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, FileText, Plus, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { API } from "./api";
-import { edit, fromWire, problem, taskCount, toWire, type Draft, type DraftSource } from "./draft";
+import { edit, fromWire, hasDone, problem, taskCount, toWire, type Draft, type DraftSource } from "./draft";
 import { useLayer } from "./layer";
 import { send } from "./project-api";
 import type { Project } from "./projects";
@@ -52,7 +52,9 @@ export function ProjectDraftDialog({ file, onClose, onCreated }: { file: File; o
       if (!r) return setPhase({ kind: "failed", error: "로컬 서버에 연결할 수 없습니다." });
       if (!r.ok) return setPhase({ kind: "failed", error: (await r.text()) || `초안을 만들지 못했습니다 (${r.status})` });
       const body = await r.json();
-      setPhase({ kind: "editing", draft: fromWire(body.draft), source: body.source });
+      const d = fromWire(body.draft);
+      setStartedDone(hasDone(d));
+      setPhase({ kind: "editing", draft: d, source: body.source });
     })().finally(() => clearInterval(timer));
     return () => (ctl.abort(), clearInterval(timer));
   }, [file]);
@@ -78,6 +80,8 @@ export function ProjectDraftDialog({ file, onClose, onCreated }: { file: File; o
   const update = (f: (d: Draft) => Draft) => setPhase((p) => (p.kind === "editing" ? { ...p, draft: f(p.draft) } : p));
   const draft = phase.kind === "editing" ? phase.draft : null;
   const blocked = draft && problem(draft);
+  // Fixed when the draft arrives: unticking the last one must not make the note disappear under the cursor.
+  const [startedDone, setStartedDone] = useState(false);
 
   return (
     <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/60 p-4">
@@ -114,6 +118,7 @@ export function ProjectDraftDialog({ file, onClose, onCreated }: { file: File; o
               <input className={cn(field, "mt-1 text-base font-semibold")} value={draft.name} onChange={(e) => update((d) => edit.name(d, e.target.value))} />
             </label>
             <p className="text-xs text-white/55">AI가 제안한 초안입니다. 고친 뒤 ‘프로젝트 만들기’를 눌러야 저장됩니다. 업무는 할 일 목록·캘린더에 마감일로 보입니다.</p>
+            {startedDone && <p className="text-xs text-white/55">마감이 지난 업무는 완료로 표시해 두었습니다. 아니면 체크를 풀어 주세요.</p>}
             <ol className="space-y-2.5">
               {draft.stages.map((s, si) => (
                 <li key={s.key} data-draft-stage className="rounded-md border border-white/[0.12] bg-surface p-2.5">
@@ -132,8 +137,9 @@ export function ProjectDraftDialog({ file, onClose, onCreated }: { file: File; o
                   </div>
                   <ul className="mt-1.5 space-y-1 pl-6">
                     {s.tasks.map((t, ti) => (
-                      <li key={t.key} data-draft-task className="flex flex-wrap items-center gap-1 sm:flex-nowrap">
-                        <input aria-label="업무 내용" className={cn(field, "min-w-0 flex-1 basis-48")} value={t.title} placeholder="업무 내용" title={t.detail ?? undefined} onChange={(e) => update((d) => edit.task(d, si, ti, { title: e.target.value }))} />
+                      <li key={t.key} data-draft-task data-done={t.done || undefined} className={cn("flex flex-wrap items-center gap-1 sm:flex-nowrap", t.done && "opacity-60")}>
+                        <input type="checkbox" aria-label={`${t.title.trim() || "업무"} 완료`} className="size-4 shrink-0 accent-orange-500" checked={t.done} onChange={(e) => update((d) => edit.task(d, si, ti, { done: e.target.checked }))} />
+                        <input aria-label="업무 내용" className={cn(field, "min-w-0 flex-1 basis-48", t.done && "line-through")} value={t.title} placeholder="업무 내용" title={t.detail ?? undefined} onChange={(e) => update((d) => edit.task(d, si, ti, { title: e.target.value }))} />
                         <input aria-label="마감일" type="date" className={cn(field, "w-36 shrink-0")} value={t.due ?? ""} onChange={(e) => update((d) => edit.task(d, si, ti, { due: e.target.value || null }))} />
                         {draft.stages.length > 1 && (
                           <select aria-label="단계 옮기기" className={cn(field, "w-28 shrink-0")} value={si} onChange={(e) => update((d) => edit.moveTask(d, si, ti, Number(e.target.value)))}>

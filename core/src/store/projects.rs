@@ -1,8 +1,8 @@
 //! Projects: ordered stages, each holding an ordered list of todo ids. A project task is an ordinary
 //! todo; membership lives only here, and a todo sits in at most one stage of at most one project.
-use super::{clean, matches_for, new_id, ChangeKind, Data, Match, Store, Todo};
+use super::{check_off, clean, matches_for, new_id, ChangeKind, Data, Match, Store, Todo};
 use crate::remote::{ExtractedTodo, ProjectDraft};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,7 +173,7 @@ impl Store {
                 let mut todos = Vec::new();
                 for t in &s.tasks {
                     let title = named(&t.title, "업무내용은 비울 수 없습니다")?;
-                    todos.push(Todo::new("", title.clone(), ExtractedTodo { title, due: t.due, detail: t.detail.clone(), ..Default::default() }));
+                    todos.push((Todo::new("", title.clone(), ExtractedTodo { title, due: t.due, detail: t.detail.clone(), ..Default::default() }), t.done.then_some(t.due)));
                 }
                 stages.push((named(&s.name, "단계 이름을 입력하세요")?, todos));
             }
@@ -188,10 +188,14 @@ impl Store {
             d.projects.push(Project { id, name, created_at: Utc::now(), stages: empty, notes: Vec::new(), source: Some(source) });
             let pi = d.projects.len() - 1;
             for (si, (_, todos)) in stages.into_iter().enumerate() {
-                for t in todos {
+                for (t, done) in todos {
                     let tid = t.id.clone();
                     d.todos.push(t);
                     place_in(d, pi, si, &tid, usize::MAX);
+                    if let Some(due) = done {
+                        let at = due.and_then(|day| day.and_hms_opt(12, 0, 0)?.and_local_timezone(Local).earliest()).map_or_else(Utc::now, |t| t.with_timezone(&Utc));
+                        check_off(d, d.todos.len() - 1, at);
+                    }
                 }
             }
             Ok(d.projects[pi].clone())
@@ -664,7 +668,7 @@ mod tests {
 
     fn draft(stages: &[(&str, &[(&str, Option<&str>)])]) -> ProjectDraft {
         use crate::remote::{DraftStage, DraftTask};
-        let task = |&(title, due): &(&str, Option<&str>)| DraftTask { title: title.into(), due: due.map(|d| d.parse().unwrap()), detail: None };
+        let task = |&(title, due): &(&str, Option<&str>)| DraftTask { title: title.into(), due: due.map(|d| d.parse().unwrap()), detail: None, done: false };
         ProjectDraft { name: "AX브릿지".into(), stages: stages.iter().map(|(name, tasks)| DraftStage { name: name.to_string(), tasks: tasks.iter().map(task).collect() }).collect() }
     }
 
@@ -692,6 +696,26 @@ mod tests {
         }
         let after = s.snapshot();
         assert_eq!((after.projects.len(), after.todos.len()), (before.projects.len(), before.todos.len()), "a refused import writes no part of itself");
+    }
+
+    #[test]
+    fn an_imported_done_task_is_born_done_on_its_due_day_with_a_done_entry() {
+        use chrono::{Local, NaiveDate};
+        let s = Store::open(&tmp()).unwrap();
+        let mut d = draft(&[("지난 단계", &[("제출", Some("2026-07-10")), ("마감 없음", None), ("열린 업무", Some("2026-12-31"))])]);
+        d.stages[0].tasks[0].done = true;
+        d.stages[0].tasks[1].done = true;
+        let p = ok(s.import_project("p1".into(), &d, source()));
+        let [past, undated, open] = [0, 1, 2].map(|i| get(&s, &p.stages[0].todo_ids[i]));
+        assert!(past.done && !open.done);
+        assert_eq!(past.done_at.unwrap().with_timezone(&Local).date_naive(), NaiveDate::from_ymd_opt(2026, 7, 10).unwrap(), "done on its due day");
+        assert!(undated.done && undated.done_at.is_some(), "no due date: done now");
+        assert_eq!(past.history.len(), 2, "linked, then done");
+        assert!(matches!(past.history[1].kind, ChangeKind::Done { done_on } if done_on == NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()));
+        assert!(open.history.len() == 1 && open.done_at.is_none(), "only the link");
+        assert_eq!(s.snapshot().todos.len(), 3, "no repeat round");
+        let wire: crate::remote::DraftTask = serde_json::from_str(r#"{"title":"a","due":"2026-01-02"}"#).unwrap();
+        assert!(!wire.done, "the AI's wire shape parses without done");
     }
 
     #[test]
