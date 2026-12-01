@@ -2,7 +2,7 @@ import { StrictMode, useEffect, useMemo, useRef, useState, type MouseEvent, type
 import { createRoot } from "react-dom/client";
 import { addMonths, addWeeks, endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
-import { AlertTriangle, BarChart3, Camera, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, MessageCircle, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, X } from "lucide-react";
+import { AlertTriangle, BarChart3, Camera, FolderKanban, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, MessageCircle, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, X } from "lucide-react";
 import { API, imageUrl, type CallNote, type Capture } from "./api";
 import { BrandMark } from "./brand-mark";
 import { ChatPanel } from "./chat-panel";
@@ -19,9 +19,11 @@ import { WeeklyReport, type Report } from "./weekly";
 import { FollowUpTimeline } from "./timeline";
 import { cn } from "@/lib/utils";
 import { FinishTodo, TodoDetail, type Todo } from "./todo-detail";
+import { ProjectPage } from "./project-page";
+import type { Project } from "./projects";
 
-type State = { captures: Capture[]; todos: Todo[]; calls?: CallNote[]; pending?: Pending[]; reports?: Report[] };
-type Page = "home" | "stats" | "weekly";
+type State = { captures: Capture[]; todos: Todo[]; calls?: CallNote[]; pending?: Pending[]; reports?: Report[]; projects?: Project[] };
+type Page = "home" | "projects" | "stats" | "weekly";
 
 declare global {
   interface Window {
@@ -92,7 +94,7 @@ async function call(path: string, init: RequestInit) {
   refresh();
 }
 
-let refresh: () => void = () => {};
+let refresh: () => Promise<void> | void = () => {};
 // Reopening moves a todo out of 완료 back to 할 일; follow it there so it doesn't seem to vanish.
 let showReopened: (due: string | null) => void = () => {};
 // Checking off goes through the completion dialog; unchecking reopens right away.
@@ -845,7 +847,7 @@ function App() {
         : `${format(week[0], "yyyy년 M월 d일")} – ${format(week[4], "M월 d일")}`;
 
   const detail = edited && (
-    <TodoDetail key={edited.id} todo={edited} captureIds={liveCaptures(edited)} onClose={() => setEditing(null)} onChanged={refresh} onReopen={showReopened} onFinish={setFinishing} onOpenCapture={setEnlarged} parent={actions.parentOf(edited)} calls={state.calls} />
+    <TodoDetail key={edited.id} todo={edited} captureIds={liveCaptures(edited)} onClose={() => setEditing(null)} onChanged={refresh} onReopen={showReopened} onFinish={setFinishing} onOpenCapture={setEnlarged} parent={actions.parentOf(edited)} calls={state.calls} projects={state.projects} />
   );
   const confirmUpload = staged && <ConfirmUpload images={staged} onClose={() => setStaged(null)} />;
   const finish = finishing && <FinishTodo key={finishing.id} todo={finishing} captureIds={liveCaptures(finishing)} onClose={() => setFinishing(null)} onChanged={refresh} />;
@@ -883,6 +885,7 @@ function App() {
         [
           ["홈", Home, page === "home", () => setPage("home")],
           ["목록", List, drawer, () => setDrawer(!drawer)],
+          ["프로젝트", FolderKanban, page === "projects", () => setPage("projects")],
           ["통계", BarChart3, page === "stats", () => setPage("stats")],
           ["주간업무", NotebookPen, page === "weekly", () => setPage("weekly")],
           ["환경설정", Gear, settingsOpen, () => setSettingsOpen(true)],
@@ -1001,7 +1004,7 @@ function App() {
         </div>
         </>
         ) : (
-          <h2 className="text-base font-semibold">{page === "stats" ? "통계" : "주간업무"}</h2>
+          <h2 className="text-base font-semibold">{{ stats: "통계", weekly: "주간업무", projects: "프로젝트" }[page]}</h2>
         )}
         <span className="flex-1" />
         {tauri && (
@@ -1062,6 +1065,8 @@ function App() {
         <main className="min-w-0 flex-1 overflow-y-auto">
           {page === "weekly" ? (
             <WeeklyReport reports={state.reports} />
+          ) : page === "projects" ? (
+            <ProjectPage projects={state.projects ?? []} todos={state.todos} onChanged={() => refresh()} />
           ) : page === "stats" ? (
             <div className="mx-auto max-w-3xl space-y-8 p-6">
               <h1 className="text-xl font-semibold">통계</h1>
