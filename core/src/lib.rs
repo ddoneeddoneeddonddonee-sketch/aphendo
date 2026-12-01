@@ -1,3 +1,4 @@
+pub mod doc_text;
 pub mod fixture;
 mod project_api;
 pub mod remote;
