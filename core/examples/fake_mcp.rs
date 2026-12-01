@@ -1,5 +1,5 @@
 //! Stand-in for the remote codex MCP server: `cargo run -p core --example fake_mcp`.
-//! Serves `extract_todos`, `draft_weekly_report`, `split_todo`, `character_chat` and `draft_project` on
+//! Serves `extract_todos`, `draft_weekly_report`, `split_todo`, `character_chat`, `draft_project` and `suggest_tasks` on
 //! http://127.0.0.1:8787/mcp (or FAKE_PORT), requires `Bearer devtoken`, waits FAKE_DELAY seconds (default 3),
 //! and returns fixed todos dated off `today`, each report item's title turned into a sentence, or a project
 //! built from the schedule rows of a document.
@@ -43,6 +43,15 @@ struct ChatArgs {
     character: String,
     message: String,
     context: Vec<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct SuggestArgs {
+    stages: Vec<serde_json::Value>,
+    stage: String,
+    #[serde(default)]
+    text: String,
+    today: String,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -134,6 +143,28 @@ impl Fake {
             })
             .collect();
         Ok(CallToolResult::structured(serde_json::json!({ "name": name, "stages": stages })))
+    }
+
+    /// Three new tasks for the stage (the first dated, the second named after the document's size, the third a
+    /// repeat of an existing task so the app's duplicate check shows), and a date two weeks out for every
+    /// undated task of the stage.
+    #[tool(description = "Suggest tasks and due dates for one stage of a project.")]
+    async fn suggest_tasks(&self, Parameters(a): Parameters<SuggestArgs>) -> Result<CallToolResult, String> {
+        let today = NaiveDate::parse_from_str(&a.today, "%Y-%m-%d").map_err(|e| e.to_string())?;
+        let have = a.stages.iter().find(|s| s["name"] == a.stage.as_str()).and_then(|s| s["tasks"].as_array().cloned()).ok_or("unknown stage")?;
+        fake_delay().await;
+        let d = |days: i64| (today + Duration::days(days)).format("%Y-%m-%d").to_string();
+        let dues: Vec<_> = have.iter().filter(|t| t["due"].is_null()).map(|t| serde_json::json!({ "title": t["title"], "due": d(14) })).collect();
+        let grounded = if a.text.is_empty() { "문서 없음".to_string() } else { format!("문서 {}자 기준", a.text.chars().count()) };
+        let repeat = have.first().map(|t| t["title"].clone()).unwrap_or_else(|| "회의록 정리".into());
+        Ok(CallToolResult::structured(serde_json::json!({
+            "tasks": [
+                { "title": format!("{} 안내문 발송", a.stage), "due": d(7), "detail": null },
+                { "title": format!("{} 담당자 확인", a.stage), "due": null, "detail": grounded },
+                { "title": repeat, "due": null, "detail": null }
+            ],
+            "dues": dues,
+        })))
     }
 
     #[tool(description = "Draft weekly report sentences.")]

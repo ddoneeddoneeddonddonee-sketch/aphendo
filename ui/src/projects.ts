@@ -72,3 +72,17 @@ export function records(todo: { notes?: Note[]; history?: Change[] }, filter: Re
 }
 
 export const stageLines = (text: string) => text.split("\n").map((s) => s.trim()).filter(Boolean);
+
+/** A task the AI suggests adding to a stage. It is not a task until the user adopts it. */
+export type Suggestion = { title: string; due: string | null; detail: string | null };
+/** A date the AI suggests for the project's undated task `todo_id`. */
+export type DueSuggestion = { todo_id: string; title: string; due: string };
+export type Suggested = { tasks: Suggestion[]; dues: DueSuggestion[]; from_document: boolean };
+
+const titleKey = (s: string) => s.normalize("NFC").replace(/\s+/g, "").toLowerCase();
+
+/** The project's task a suggested title repeats, ignoring spacing and case; the user decides what to do about it. */
+export function sameTask<T extends Task & { title: string }>(project: Project, byId: Map<string, T>, title: string): T | undefined {
+  const key = titleKey(title);
+  return project.stages.flatMap((s) => tasksOf(s, byId)).find((t) => titleKey(t.title) === key);
+}
