@@ -4,6 +4,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+mod projects;
+pub use projects::{CheckItem, CheckPatch, Note, Project, Refused, Stage};
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CaptureStatus {
@@ -45,6 +48,16 @@ pub enum ChangeKind {
     Reopened,
     CallLinked { call_id: String },
     Split { child_ids: Vec<String> },
+    /// Project and stage names as they were then, so the record reads the same after renames.
+    ProjectLinked { project: String, stage: String },
+    ProjectUnlinked { project: String },
+    StageMoved { project: String, from: String, to: String },
+    ChecklistAdded { text: String },
+    ChecklistChecked { text: String, done: bool },
+    ChecklistRemoved { text: String },
+    /// `before` keeps the replaced wording; the note itself holds only the latest.
+    NoteEdited { note_id: String, before: String },
+    NoteDeleted { note_id: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +101,11 @@ pub struct Todo {
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub history: Vec<Change>,
+    #[serde(default)]
+    pub checklist: Vec<CheckItem>,
+    /// The user's comments, oldest first. Deleted ones stay, flagged.
+    #[serde(default)]
+    pub notes: Vec<Note>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -137,6 +155,8 @@ impl Todo {
             started_at: None,
             updated_at: None,
             history: Vec::new(),
+            checklist: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -221,6 +241,8 @@ pub struct Data {
     pub pending: Vec<Pending>,
     #[serde(default)]
     pub reports: Vec<Report>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
 }
 
 /// A weekly work log: the sentences of its 실시항목 and 예정항목 boxes as the user left them.
@@ -289,7 +311,7 @@ fn check_off(d: &mut Data, i: usize, at: DateTime<Utc>) {
     t.log(at, ChangeKind::Done { done_on: at.with_timezone(&Local).date_naive() });
     let Some(repeat) = t.repeat else { return };
     let due = repeat.next(t.due.unwrap_or_else(|| Local::now().date_naive()));
-    let next = Todo { id: new_id(), due: Some(due), done: false, done_at: None, done_note: None, created_at: Utc::now(), parent_id: None, started_at: None, updated_at: None, history: Vec::new(), ..t.clone() };
+    let next = Todo { id: new_id(), due: Some(due), done: false, done_at: None, done_note: None, created_at: Utc::now(), parent_id: None, started_at: None, updated_at: None, history: Vec::new(), notes: Vec::new(), checklist: t.checklist.iter().map(|c| CheckItem { done: false, ..c.clone() }).collect(), ..t.clone() };
     // Unchecking and checking again must not stack a second copy.
     if !d.todos.iter().any(|o| !o.done && o.title == next.title && o.due == next.due) {
         d.todos.push(next);
@@ -615,6 +637,7 @@ impl Store {
         self.mutate(|d| {
             let before = d.todos.len();
             d.todos.retain(|t| t.id != id);
+            projects::forget(d, id);
             d.todos.len() != before
         })
     }

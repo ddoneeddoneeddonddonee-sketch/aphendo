@@ -1,3 +1,4 @@
+mod project_api;
 pub mod remote;
 pub mod store;
 
@@ -67,6 +68,7 @@ pub fn router(dir: PathBuf) -> std::io::Result<Router> {
         .route("/api/reports", axum::routing::put(save_report))
         .route("/api/reports/sources", post(report_sources))
         .route("/api/reports/draft", post(draft_report))
+        .merge(project_api::routes())
         .layer(DefaultBodyLimit::max(30 * 1024 * 1024))
         .layer(cors)
         .with_state(app))
