@@ -4,11 +4,13 @@ import { Maximize2, Plus, X } from "lucide-react";
 import { API, imageUrl, type CallNote } from "./api";
 import { SplitTodo } from "./split-todo";
 import { usePet } from "./use-pet";
-import { HistoryList, LinkedCalls, ProgressToggle } from "./todo-activity";
+import { LinkedCalls, ProgressToggle } from "./todo-activity";
+import { Checklist, ProjectLine, Records } from "./todo-records";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
 import { BrandMark, CompletionCheckbox } from "./brand-mark";
 import type { Change } from "./history";
+import type { CheckItem, Note, Project } from "./projects";
 
 export type Todo = {
   id: string;
@@ -34,6 +36,9 @@ export type Todo = {
   updated_at?: string | null;
   /** Oldest first. */
   history?: Change[];
+  checklist?: CheckItem[];
+  /** Comments, oldest first. */
+  notes?: Note[];
 };
 export type Repeat = "weekly" | "monthly";
 export const REPEAT_LABEL: Record<Repeat, string> = { weekly: "매주", monthly: "매월" };
@@ -82,6 +87,7 @@ export function TodoDetail({
   onOpenCapture,
   parent,
   calls = [],
+  projects = [],
 }: {
   todo: Todo;
   /** Evidence to show beside the form, first one largest. */
@@ -97,6 +103,7 @@ export function TodoDetail({
   /** The todo whose completion added this one, when it still exists. */
   parent?: Todo;
   calls?: CallNote[];
+  projects?: Project[];
 }) {
   const [initial] = useState(() => ({ ...todo, due: todo.due ?? "" }));
   const [form, setForm] = useState(initial);
@@ -283,7 +290,9 @@ export function TodoDetail({
                 <ProgressToggle todo={todo} onChanged={onChanged} onError={setError} />
                 <LinkedCalls todo={todo} calls={calls} onChanged={onChanged} onError={setError} />
                 {!todo.done && splitOn && <SplitTodo todo={todo} onChanged={onChanged} />}
-                <HistoryList todo={todo} />
+                <ProjectLine todo={todo} projects={projects} onChanged={onChanged} onError={setError} />
+                <Checklist todo={todo} onChanged={onChanged} onError={setError} />
+                <Records todo={todo} onChanged={onChanged} onError={setError} />
               </>
             )}
 
