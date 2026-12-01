@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod projects;
-pub use projects::{CheckItem, CheckPatch, Note, Project, Refused, Stage};
+pub use projects::{CheckItem, CheckPatch, Note, Project, Refused, SourceDoc, Stage};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

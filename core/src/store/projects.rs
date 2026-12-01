@@ -1,7 +1,7 @@
 //! Projects: ordered stages, each holding an ordered list of todo ids. A project task is an ordinary
 //! todo; membership lives only here, and a todo sits in at most one stage of at most one project.
 use super::{clean, matches_for, new_id, ChangeKind, Data, Match, Store, Todo};
-use crate::remote::ExtractedTodo;
+use crate::remote::{ExtractedTodo, ProjectDraft};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,19 @@ pub struct Project {
     pub stages: Vec<Stage>,
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// The document the project was drafted from. Absent on projects made by hand, and left out of the
+    /// saved file then so older stores round-trip unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceDoc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceDoc {
+    /// As the user named it.
+    pub filename: String,
+    /// Path of the kept copy, relative to the data dir.
+    pub stored_as: String,
+    pub added_at: DateTime<Utc>,
 }
 
 /// Why a project or record request was turned down; the text is shown to the user as is.
@@ -141,10 +154,45 @@ impl Store {
             if let Some(t) = &todo_id {
                 todo_mut(d, t)?;
             }
-            d.projects.push(Project { id: new_id(), name, created_at: Utc::now(), stages, notes: Vec::new() });
+            d.projects.push(Project { id: new_id(), name, created_at: Utc::now(), stages, notes: Vec::new(), source: None });
             let pi = d.projects.len() - 1;
             if let Some(t) = &todo_id {
                 place_in(d, pi, 0, t, 0);
+            }
+            Ok(d.projects[pi].clone())
+        })
+    }
+
+    /// The whole confirmed draft in one write: the project, its stages and every task as an ordinary todo,
+    /// or nothing when any part is refused.
+    pub fn import_project(&self, id: String, draft: &ProjectDraft, source: SourceDoc) -> Outcome<Project> {
+        let checked = || -> Result<_, Refused> {
+            let name = named(&draft.name, "프로젝트 이름을 입력하세요")?;
+            let mut stages = Vec::new();
+            for s in &draft.stages {
+                let mut todos = Vec::new();
+                for t in &s.tasks {
+                    let title = named(&t.title, "업무내용은 비울 수 없습니다")?;
+                    todos.push(Todo::new("", title.clone(), ExtractedTodo { title, due: t.due, detail: t.detail.clone(), ..Default::default() }));
+                }
+                stages.push((named(&s.name, "단계 이름을 입력하세요")?, todos));
+            }
+            Ok((name, stages))
+        };
+        let (name, stages) = match checked() {
+            Ok(v) => v,
+            Err(e) => return Ok(Err(e)),
+        };
+        self.mutate(|d| {
+            let empty = stages.iter().map(|(name, _)| Stage { id: new_id(), name: name.clone(), todo_ids: Vec::new() }).collect();
+            d.projects.push(Project { id, name, created_at: Utc::now(), stages: empty, notes: Vec::new(), source: Some(source) });
+            let pi = d.projects.len() - 1;
+            for (si, (_, todos)) in stages.into_iter().enumerate() {
+                for t in todos {
+                    let tid = t.id.clone();
+                    d.todos.push(t);
+                    place_in(d, pi, si, &tid, usize::MAX);
+                }
             }
             Ok(d.projects[pi].clone())
         })
@@ -608,6 +656,55 @@ mod tests {
         let next = s.snapshot().todos.into_iter().find(|x| x.id != t).unwrap();
         assert_eq!(next.checklist.iter().map(|c| (c.text.as_str(), c.done)).collect::<Vec<_>>(), [("서버 점검", false)]);
         assert!(next.notes.is_empty());
+    }
+
+    fn source() -> SourceDoc {
+        SourceDoc { filename: "운영 계획.hwpx".into(), stored_as: "projects/p1/운영 계획.hwpx".into(), added_at: Utc::now() }
+    }
+
+    fn draft(stages: &[(&str, &[(&str, Option<&str>)])]) -> ProjectDraft {
+        use crate::remote::{DraftStage, DraftTask};
+        let task = |&(title, due): &(&str, Option<&str>)| DraftTask { title: title.into(), due: due.map(|d| d.parse().unwrap()), detail: None };
+        ProjectDraft { name: "AX브릿지".into(), stages: stages.iter().map(|(name, tasks)| DraftStage { name: name.to_string(), tasks: tasks.iter().map(task).collect() }).collect() }
+    }
+
+    #[test]
+    fn an_imported_draft_lands_whole_as_ordinary_todos_or_not_at_all() {
+        let dir = tmp();
+        let s = Store::open(&dir).unwrap();
+        let d = draft(&[("예산 계획", &[("예산 계획서 제출", Some("2026-08-31"))]), ("교과목 개발", &[("교과목 개발", None), ("정산 서류 제출", Some("2027-01-15"))]), ("결과 보고", &[])]);
+        let p = ok(s.import_project("p1".into(), &d, source()));
+        assert_eq!(p.source.as_ref().map(|x| x.stored_as.as_str()), Some("projects/p1/운영 계획.hwpx"));
+        assert_eq!(layout(&s, "p1"), vec![row("예산 계획", &["예산 계획서 제출"]), row("교과목 개발", &["교과목 개발", "정산 서류 제출"]), row("결과 보고", &[])]);
+        let first = get(&s, &p.stages[0].todo_ids[0]);
+        assert_eq!((first.due, first.capture_id.as_str(), first.done), (chrono::NaiveDate::from_ymd_opt(2026, 8, 31), "", false), "an ordinary todo with its due date");
+        assert_eq!(Store::open(&dir).unwrap().snapshot().projects, vec![s.snapshot().projects[0].clone()], "persisted with its source");
+
+        let before = s.snapshot();
+        let mut blank_task = d.clone();
+        blank_task.stages[2].tasks.push(crate::remote::DraftTask { title: " ".into(), ..Default::default() });
+        let mut blank_stage = d.clone();
+        blank_stage.stages[1].name = "".into();
+        let mut blank_name = d.clone();
+        blank_name.name = " ".into();
+        for bad in [blank_task, blank_stage, blank_name] {
+            assert!(matches!(s.import_project("p2".into(), &bad, source()).unwrap(), Err(Refused::Invalid(_))));
+        }
+        let after = s.snapshot();
+        assert_eq!((after.projects.len(), after.todos.len()), (before.projects.len(), before.todos.len()), "a refused import writes no part of itself");
+    }
+
+    #[test]
+    fn a_store_with_hand_made_projects_round_trips_unchanged() {
+        let dir = tmp();
+        let old = serde_json::json!({
+            "captures": [], "todos": [], "calls": [], "pending": [], "reports": [],
+            "projects": [{ "id": "p1", "name": "브릿지", "created_at": "2026-11-20T00:00:00Z", "stages": [{ "id": "s1", "name": "계획", "todo_ids": [] }], "notes": [] }]
+        });
+        std::fs::write(dir.join("store.json"), serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+        assert_eq!(Store::open(&dir).unwrap().snapshot().projects[0].source, None);
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("store.json")).unwrap()).unwrap();
+        assert_eq!(saved["projects"], old["projects"]);
     }
 
     #[test]

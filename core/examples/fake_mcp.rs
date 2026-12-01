@@ -1,7 +1,8 @@
 //! Stand-in for the remote codex MCP server: `cargo run -p core --example fake_mcp`.
-//! Serves `extract_todos`, `draft_weekly_report`, `split_todo` and `character_chat` on http://127.0.0.1:8787/mcp, requires
-//! `Bearer devtoken`, waits FAKE_DELAY seconds (default 3), and returns fixed todos dated off
-//! `today`, or each report item's title turned into a sentence.
+//! Serves `extract_todos`, `draft_weekly_report`, `split_todo`, `character_chat` and `draft_project` on
+//! http://127.0.0.1:8787/mcp (or FAKE_PORT), requires `Bearer devtoken`, waits FAKE_DELAY seconds (default 3),
+//! and returns fixed todos dated off `today`, each report item's title turned into a sentence, or a project
+//! built from the schedule rows of a document.
 use axum::{extract::Request, http::StatusCode, middleware::Next, response::Response};
 use chrono::{Duration, NaiveDate};
 use rmcp::handler::server::wrapper::Parameters;
@@ -44,6 +45,32 @@ struct ChatArgs {
     context: Vec<serde_json::Value>,
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct DraftArgs {
+    text: String,
+    filename: String,
+    today: String,
+}
+
+/// The end of a schedule cell as a date: year (2 or 4 digits), month, and day if given.
+fn loose_date(cell: &str) -> Option<NaiveDate> {
+    let end = cell.rsplit('~').next()?.trim();
+    if !end.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let nums: Vec<&str> = end.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).take(3).collect();
+    let year = match nums.first()?.len() {
+        2 => 2000 + nums[0].parse::<i32>().ok()?,
+        4 => nums[0].parse().ok()?,
+        _ => return None,
+    };
+    let month: u32 = nums.get(1)?.parse().ok()?;
+    match nums.get(2).and_then(|d| d.parse().ok()) {
+        Some(day) => NaiveDate::from_ymd_opt(year, month, day),
+        None => NaiveDate::from_ymd_opt(year + month as i32 / 12, month % 12 + 1, 1)?.pred_opt(),
+    }
+}
+
 async fn fake_delay() {
     let delay = std::env::var("FAKE_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
     tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
@@ -81,6 +108,32 @@ impl Fake {
         fake_delay().await;
         let reply = format!("{name}: \"{}\" 말씀이군요. 할 일 {}개를 봤어요. {line}!", a.message, a.context.len());
         Ok(CallToolResult::structured(serde_json::json!({ "reply": reply })))
+    }
+
+    /// Each table row shaped "항목 | 일정 | 내용" whose 일정 cell reads as a date ("26.08.31.", "26.09.~2026.12.",
+    /// "27년 02월") becomes a stage with one task due that day, or the month's last day.
+    #[tool(description = "Draft a project with stages and tasks from a plan document's text.")]
+    async fn draft_project(&self, Parameters(a): Parameters<DraftArgs>) -> Result<CallToolResult, String> {
+        NaiveDate::parse_from_str(&a.today, "%Y-%m-%d").map_err(|e| e.to_string())?;
+        fake_delay().await;
+        let rows: Vec<Vec<&str>> = a.text.lines().map(|l| l.split(" | ").map(str::trim).collect()).collect();
+        let name = rows
+            .iter()
+            .flatten()
+            .find(|c| c.contains("계획") && c.chars().count() < 60)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| a.filename.rsplit_once('.').map_or(a.filename.clone(), |(stem, _)| stem.to_string()));
+        let stages: Vec<_> = rows
+            .iter()
+            .filter(|r| r.len() >= 3)
+            .filter_map(|r| {
+                let due = loose_date(r[1])?;
+                let title = r[2].trim_start_matches(['·', '-', ' ']).split(" -").next().unwrap_or_default().trim();
+                let title = if title.is_empty() { r[0] } else { title };
+                Some(serde_json::json!({ "name": r[0], "tasks": [{ "title": title, "due": due, "detail": format!("일정: {}", r[1]) }] }))
+            })
+            .collect();
+        Ok(CallToolResult::structured(serde_json::json!({ "name": name, "stages": stages })))
     }
 
     #[tool(description = "Draft weekly report sentences.")]
@@ -122,7 +175,8 @@ async fn main() {
     let app = axum::Router::new()
         .nest_service("/mcp", mcp)
         .layer(axum::middleware::from_fn(require_token));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8787").await.unwrap();
-    println!("fake MCP on http://127.0.0.1:8787/mcp");
+    let port: u16 = std::env::var("FAKE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8787);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    println!("fake MCP on http://127.0.0.1:{port}/mcp");
     axum::serve(listener, app).await.unwrap();
 }

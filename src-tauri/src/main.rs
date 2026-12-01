@@ -268,7 +268,7 @@ fn main() {
             }
             // ponytail: a second instance fails to bind and its window talks to the first one's server.
             tauri::async_runtime::spawn(async {
-                if let Err(e) = capture_core::serve(capture_core::data_dir(), None).await {
+                if let Err(e) = capture_core::serve(capture_core::data_dir(), None, capture_core::PORT).await {
                     eprintln!("core server stopped: {e}");
                 }
             });

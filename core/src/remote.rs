@@ -246,6 +246,54 @@ pub async fn split_todo(cfg: &Config, title: &str, detail: Option<&str>, due: Op
     Ok(steps)
 }
 
+/// A project suggested from a plan document, and what the user sends back after editing it.
+/// Nothing is stored until the user confirms.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDraft {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub stages: Vec<DraftStage>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DraftStage {
+    pub name: String,
+    #[serde(default)]
+    pub tasks: Vec<DraftTask>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DraftTask {
+    pub title: String,
+    /// A date the server got wrong is dropped; the task stays.
+    #[serde(default, deserialize_with = "lenient_date")]
+    pub due: Option<NaiveDate>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+fn lenient_date<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NaiveDate>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.as_ref().and_then(|v| v.as_str()).and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()))
+}
+
+impl ProjectDraft {
+    /// Trimmed, without blank stages or tasks.
+    fn tidy(self) -> Self {
+        let stages = self.stages.into_iter().filter_map(|s| {
+            let tasks = s.tasks.into_iter().filter_map(|t| Some(DraftTask { title: nonempty(Some(t.title))?, due: t.due, detail: nonempty(t.detail) })).collect();
+            Some(DraftStage { name: nonempty(Some(s.name))?, tasks })
+        });
+        ProjectDraft { name: self.name.trim().to_string(), stages: stages.collect() }
+    }
+}
+
+pub async fn draft_project(cfg: &Config, text: &str, filename: &str, today: NaiveDate) -> Result<ProjectDraft, String> {
+    let args = serde_json::json!({ "text": text, "filename": filename, "today": today });
+    Ok(parse_payload::<ProjectDraft>(call_tool(cfg, "draft_project", args).await?, "name/stages")?.tidy())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Character {
@@ -360,6 +408,31 @@ mod tests {
             let e = parse_result(CallToolResult::error(vec![ContentBlock::text(msg)])).unwrap_err();
             assert!(e.starts_with("서버 오류"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_project_draft_drops_blanks_and_bad_dates_but_keeps_the_task() {
+        let r = CallToolResult::structured(json!({ "name": " AX브릿지 ", "stages": [
+            { "name": "예산 계획", "tasks": [
+                { "title": " 예산 계획서 제출 ", "due": "2026-08-31", "detail": " " },
+                { "title": "결과 보고", "due": "27.02.", "detail": "결과보고서" },
+                { "title": "  ", "due": "2026-09-01", "detail": null }
+            ]},
+            { "name": " ", "tasks": [{ "title": "빈 단계의 업무", "due": null }] },
+            { "name": "정산" }
+        ]}));
+        let d = parse_payload::<ProjectDraft>(r, "name/stages").unwrap().tidy();
+        let task = |title: &str, due, detail: Option<&str>| DraftTask { title: title.into(), due, detail: detail.map(Into::into) };
+        assert_eq!(
+            d,
+            ProjectDraft {
+                name: "AX브릿지".into(),
+                stages: vec![
+                    DraftStage { name: "예산 계획".into(), tasks: vec![task("예산 계획서 제출", NaiveDate::from_ymd_opt(2026, 8, 31), None), task("결과 보고", None, Some("결과보고서"))] },
+                    DraftStage { name: "정산".into(), tasks: vec![] },
+                ]
+            }
+        );
     }
 
     #[test]

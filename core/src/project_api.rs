@@ -1,9 +1,10 @@
 //! Routes for projects and for a todo's checklist and comments.
-use super::{internal, store, ApiResult, App};
+use super::{doc_text, internal, remote, store, ApiResult, App};
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::{delete, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use store::Refused;
@@ -11,6 +12,9 @@ use store::Refused;
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/projects", post(create_project))
+        .route("/api/projects/draft", post(draft_project))
+        .route("/api/projects/import", post(import_project))
+        .route("/api/projects/{id}/source", get(source_doc))
         .route("/api/projects/{id}", patch(rename_project).delete(delete_project))
         .route("/api/projects/{id}/stages", post(add_stage))
         .route("/api/projects/{id}/stages/{stage}", patch(edit_stage).delete(delete_stage))
@@ -57,8 +61,118 @@ async fn rename_project(State(app): State<App>, Path(id): Path<String>, Json(p):
     answer(false, app.store.rename_project(&id, &p.name))
 }
 
+/// The kept source document goes with the project.
 async fn delete_project(State(app): State<App>, Path(id): Path<String>) -> ApiResult {
-    answer(false, app.store.delete_project(&id))
+    let source = app.store.snapshot().projects.into_iter().find(|p| p.id == id).and_then(|p| p.source);
+    answer(false, app.store.delete_project(&id))?;
+    if source.is_some() {
+        let _ = tokio::fs::remove_dir_all(app.dir.join("projects").join(&id)).await;
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Larger documents are refused before reading, so the import can carry the file back as base64 under the
+/// body limit.
+const MAX_DOC_BYTES: usize = 20 * 1024 * 1024;
+/// About 30 pages of dense Korean text: enough for a plan, and a bounded AI call.
+const MAX_DOC_CHARS: usize = 60_000;
+
+#[derive(Deserialize)]
+struct DocName {
+    filename: String,
+}
+
+#[derive(Serialize)]
+struct DraftSource {
+    filename: String,
+    chars: usize,
+    truncated: bool,
+}
+
+/// The document's text goes to the AI and a suggested project comes back. Nothing is stored, not even the
+/// file: the import request carries it again.
+async fn draft_project(State(app): State<App>, Query(q): Query<DocName>, body: Bytes) -> ApiResult {
+    if body.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "빈 파일입니다".into()));
+    }
+    if body.len() > MAX_DOC_BYTES {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "20MB 이하 문서만 넣을 수 있습니다".into()));
+    }
+    let name = q.filename.clone();
+    let text = tokio::task::spawn_blocking(move || doc_text::extract(&name, &body)).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let text = text.map_err(|r| match r {
+        doc_text::Refusal::Unsupported(m) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, m.to_string()),
+        doc_text::Refusal::Unreadable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m.to_string()),
+    })?;
+    let (sent, truncated) = doc_text::clip(&text, MAX_DOC_CHARS);
+    let cfg = remote::Config::load(&app.dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let today = chrono::Local::now().date_naive();
+    let draft = remote::draft_project(&cfg, sent, &q.filename, today).await.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let source = DraftSource { filename: q.filename, chars: text.chars().count(), truncated };
+    Ok(Json(serde_json::json!({ "draft": draft, "source": source })).into_response())
+}
+
+#[derive(Deserialize)]
+struct Import {
+    draft: remote::ProjectDraft,
+    source: Upload,
+}
+
+#[derive(Deserialize)]
+struct Upload {
+    filename: String,
+    data_base64: String,
+}
+
+/// A name safe to create on Windows and macOS: no folders, no reserved characters or device names, a sane
+/// length.
+fn safe_name(filename: &str) -> String {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or_default();
+    let cleaned: String = base.chars().map(|c| if c.is_control() || r#"<>:"|?*"#.contains(c) { '_' } else { c }).collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
+    let (stem, ext) = cleaned.rsplit_once('.').unwrap_or((cleaned, ""));
+    let stem: String = stem.chars().take(100).collect();
+    let upper = stem.to_ascii_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&upper.as_str()) || (upper.len() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")));
+    let stem = if stem.is_empty() || device { format!("_{stem}") } else { stem };
+    if ext.is_empty() { stem } else { format!("{stem}.{ext}") }
+}
+
+/// The confirmed draft becomes a project in one store write, with a copy of its document kept beside it.
+async fn import_project(State(app): State<App>, Json(p): Json<Import>) -> ApiResult {
+    use base64::Engine;
+    if doc_text::DocKind::of(&p.source.filename).is_none() {
+        return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, doc_text::OTHER_UNSUPPORTED.into()));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(p.source.data_base64.as_bytes()).map_err(|_| (StatusCode::BAD_REQUEST, "첨부 문서를 읽을 수 없습니다".into()))?;
+    let id = store::new_id();
+    let stored_as = format!("projects/{id}/{}", safe_name(&p.source.filename));
+    let path = app.dir.join(&stored_as);
+    let folder = app.dir.join("projects").join(&id);
+    tokio::fs::create_dir_all(&folder).await.map_err(internal)?;
+    tokio::fs::write(&path, &bytes).await.map_err(internal)?;
+    let source = store::SourceDoc { filename: p.source.filename, stored_as, added_at: chrono::Utc::now() };
+    let r = app.store.import_project(id, &p.draft, source);
+    if !matches!(r, Ok(Ok(_))) {
+        let _ = tokio::fs::remove_dir_all(&folder).await;
+    }
+    answer(true, r)
+}
+
+/// RFC 5987 percent-encoding, for a Korean file name in Content-Disposition.
+fn encode_filename(name: &str) -> String {
+    name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+async fn source_doc(State(app): State<App>, Path(id): Path<String>) -> ApiResult {
+    let Some(s) = app.store.snapshot().projects.into_iter().find(|p| p.id == id).and_then(|p| p.source) else {
+        return Err((StatusCode::NOT_FOUND, "근거 문서가 없습니다".into()));
+    };
+    let bytes = tokio::fs::read(app.dir.join(&s.stored_as)).await.map_err(|_| (StatusCode::NOT_FOUND, "근거 문서 파일이 없습니다".into()))?;
+    let mime = doc_text::DocKind::of(&s.filename).map_or("application/octet-stream", |k| k.mime());
+    let ascii: String = safe_name(&s.filename).chars().map(|c| if c.is_ascii() && c != '"' { c } else { '_' }).collect();
+    let disposition = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{}", encode_filename(&s.filename));
+    Ok(([(header::CONTENT_TYPE, mime.to_string()), (header::CONTENT_DISPOSITION, disposition)], bytes).into_response())
 }
 
 #[derive(Deserialize)]
@@ -174,6 +288,80 @@ mod tests {
         let status = res.status();
         let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into())))
+    }
+
+    async fn upload(app: &axum::Router, filename: &str, bytes: Vec<u8>) -> (StatusCode, Value) {
+        let uri = format!("/api/projects/draft?filename={}", super::encode_filename(filename));
+        let req = Request::post(uri).header(header::CONTENT_TYPE, "application/octet-stream").body(Body::from(bytes)).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into())))
+    }
+
+    #[tokio::test]
+    async fn a_document_becomes_a_suggestion_and_only_the_confirmed_import_is_stored() {
+        use base64::Engine;
+        use crate::doc_text::tests::{hwpx_of, para, table};
+        crate::tests::stub_server();
+        let dir = std::env::temp_dir().join(format!("ct-doc-api-{}", crate::store::new_id()));
+        let app = crate::router(dir.clone()).unwrap();
+        let doc = hwpx_of(&[&format!("{}{}", para("AX브릿지 운영 계획"), table(&[&["항목", "일정"], &["계획서 제출", "26.08.31."]]))]);
+        let empty = send(&app, "GET", "/api/state", None).await.1;
+
+        let (s, v) = upload(&app, "운영 계획.hwpx", doc.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let chars = "AX브릿지 운영 계획\n항목 | 일정\n계획서 제출 | 26.08.31.".chars().count();
+        assert_eq!(v["source"], json!({ "filename": "운영 계획.hwpx", "chars": chars, "truncated": false }));
+        assert_eq!(v["draft"]["name"], format!("AX브릿지 운영 계획 ({chars}자)"), "the AI got the extracted text");
+        assert_eq!(v["draft"]["stages"][0]["tasks"], json!([{ "title": "계획서 제출", "due": "2026-08-31", "detail": null }, { "title": "결과 보고", "due": null, "detail": null }]));
+        assert_eq!(send(&app, "GET", "/api/state", None).await.1, empty, "a draft stores nothing");
+        assert!(!dir.join("projects").exists(), "nor keeps the file");
+
+        let long = hwpx_of(&[&para(&"가".repeat(60_005))]);
+        let (_, v) = upload(&app, "긴 문서.hwpx", long).await;
+        assert_eq!((v["source"]["truncated"].clone(), v["draft"]["name"].as_str().unwrap().ends_with("(60000자)")), (json!(true), true));
+
+        let (s, msg) = upload(&app, "계획.hwp", b"\xd0\xcf\x11\xe0".to_vec()).await;
+        assert_eq!((s, msg.as_str().unwrap()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, crate::doc_text::HWP_UNSUPPORTED));
+        let (s, _) = upload(&app, "blank.hwpx", hwpx_of(&[&para(" ")])).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let mut draft = v["draft"].clone();
+        draft["name"] = json!("AX브릿지");
+        let file = json!({ "filename": "운영 계획.hwpx", "data_base64": base64::engine::general_purpose::STANDARD.encode(&doc) });
+        draft["stages"][0]["tasks"][1]["title"] = json!(" ");
+        let (s, _) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&app, "GET", "/api/state", None).await.1, empty, "a refused import stores nothing");
+        assert_eq!(std::fs::read_dir(dir.join("projects")).unwrap().count(), 0, "and keeps no file");
+
+        draft["stages"][0]["tasks"][1]["title"] = json!("결과 보고");
+        let (s, p) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
+        assert_eq!(s, StatusCode::CREATED, "{p}");
+        let state = send(&app, "GET", "/api/state", None).await.1;
+        assert_eq!(state["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(state["projects"][0]["source"]["filename"], "운영 계획.hwpx");
+        let titles: Vec<_> = state["todos"].as_array().unwrap().iter().map(|t| (t["title"].as_str().unwrap(), t["due"].clone())).collect();
+        assert_eq!(titles, [("계획서 제출", json!("2026-08-31")), ("결과 보고", json!(null))]);
+
+        let pid = p["id"].as_str().unwrap();
+        let res = app.clone().oneshot(Request::get(format!("/api/projects/{pid}/source")).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/hwp+zip");
+        assert!(res.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().ends_with("filename*=UTF-8''%EC%9A%B4%EC%98%81%20%EA%B3%84%ED%9A%8D.hwpx"));
+        assert_eq!(to_bytes(res.into_body(), usize::MAX).await.unwrap(), doc, "the kept copy is the uploaded file");
+
+        let (s, _) = send(&app, "DELETE", &format!("/api/projects/{pid}"), None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(!dir.join("projects").join(pid).exists(), "the document goes with its project");
+    }
+
+    #[test]
+    fn stored_names_stay_inside_their_folder() {
+        assert_eq!(super::safe_name("..\\..\\evil/계획?.hwpx"), "계획_.hwpx");
+        assert_eq!(super::safe_name("CON.pdf"), "_CON.pdf");
+        assert_eq!(super::safe_name("../.."), "_");
     }
 
     #[tokio::test]

@@ -30,13 +30,13 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| ".".into()).join("capture-todo"))
 }
 
-/// Serves `/api/*` on 127.0.0.1:PORT, plus `ui_dir` as static files when given (web mode).
-pub async fn serve(dir: PathBuf, ui_dir: Option<PathBuf>) -> std::io::Result<()> {
+/// Serves `/api/*` on 127.0.0.1:`port`, plus `ui_dir` as static files when given (web mode).
+pub async fn serve(dir: PathBuf, ui_dir: Option<PathBuf>, port: u16) -> std::io::Result<()> {
     let mut app = router(dir)?;
     if let Some(ui) = ui_dir {
         app = app.fallback_service(tower_http::services::ServeDir::new(ui));
     }
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     axum::serve(listener, app).await
 }
 
@@ -370,7 +370,7 @@ async fn run(app: App, capture: Capture) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{header, Request, StatusCode};
     use rmcp::schemars;
@@ -385,6 +385,8 @@ mod tests {
         title: String,
         #[serde(default)]
         context: Vec<serde_json::Value>,
+        #[serde(default)]
+        text: String,
     }
 
     #[rmcp::tool_router(server_handler)]
@@ -399,10 +401,20 @@ mod tests {
             let ids: Vec<_> = a.context.iter().map(|c| c["id"].as_str().unwrap_or_default().to_string()).collect();
             Ok(rmcp::model::CallToolResult::structured(serde_json::json!({ "reply": ids.join(",") })))
         }
+
+        /// Names the project after the text's first line and how many characters arrived.
+        #[rmcp::tool(description = "draft")]
+        async fn draft_project(&self, rmcp::handler::server::wrapper::Parameters(a): rmcp::handler::server::wrapper::Parameters<StubArgs>) -> Result<rmcp::model::CallToolResult, String> {
+            let first: String = a.text.lines().next().unwrap_or_default().chars().take(20).collect();
+            let name = format!("{first} ({}자)", a.text.chars().count());
+            let tasks = serde_json::json!([{ "title": "계획서 제출", "due": "2026-08-31", "detail": null }, { "title": "결과 보고", "due": "27.02." }, { "title": " " }]);
+            Ok(rmcp::model::CallToolResult::structured(serde_json::json!({ "name": name, "stages": [{ "name": "일정", "tasks": tasks }] })))
+        }
     }
 
-    /// A server with `split_todo` and `character_chat` but not the older tools, shared by every test in the process.
-    fn stub_server() {
+    /// A server with `split_todo`, `character_chat` and `draft_project` but not the older tools, shared by
+    /// every test in the process.
+    pub(crate) fn stub_server() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let (tx, rx) = std::sync::mpsc::channel();
