@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { fromWire } from "./draft.ts";
-import { currentStages, locate, records, stageLines, stageStates, step, summary, tasksOf, type Project } from "./projects.ts";
+import { currentStages, locate, records, stageLines, sameTask, stageStates, step, summary, tasksOf, type Project } from "./projects.ts";
 
 const open = (id: string) => ({ id, done: false });
 const done = (id: string) => ({ id, done: true });
@@ -69,4 +69,11 @@ console.log("projects ok");
   const project: Project = { id: "ax", name: ax.name, created_at: "", stages: ax.stages.map((s) => ({ id: s.key, name: s.name, todo_ids: s.tasks.map((t) => t.key) })) };
   const now = currentStages(project, new Map(todos.map((t) => [t.id, t])));
   assert.deepEqual(now.map((id) => project.stages.find((s) => s.id === id)?.name), ["교과목 개발 및 정산"], "past-due tasks created done leave the stage in progress as current");
+}
+
+{
+  const named = new Map([{ id: "a", title: "예산 계획서  취합", done: false }, { id: "c", title: "Final Report", done: false }].map((t) => [t.id, t]));
+  assert.equal(sameTask(p, named, "예산계획서 취합")?.id, "a", "spacing does not make a task new");
+  assert.equal(sameTask(p, named, " final report ")?.id, "c", "nor does case, and it looks in every stage");
+  assert.equal(sameTask(p, named, "예산 계획서 검토"), undefined);
 }

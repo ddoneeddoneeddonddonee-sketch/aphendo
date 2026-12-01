@@ -5,8 +5,9 @@ import { cn } from "@/lib/utils";
 import { CompletionCheckbox } from "./brand-mark";
 import { useLayer } from "./layer";
 import { placeTodo, send } from "./project-api";
+import { DueChip, SuggestPanel } from "./project-suggest";
 import type { Run, Work } from "./project-page";
-import { currentStages, locate, STAGE_LABEL, stageStates, step, summary, tasksOf, type Project, type Stage, type StageState } from "./projects";
+import { currentStages, locate, STAGE_LABEL, stageStates, step, summary, tasksOf, type DueSuggestion, type Project, type Stage, type StageState } from "./projects";
 import type { Todo } from "./todo-detail";
 import { actions, dueDate, evidenceOf, isOverdue } from "./todo-item";
 
@@ -163,9 +164,12 @@ export function ProjectEdit({ project, byId, work, setWork, run }: { project: Pr
                           moveTo(t.id, to);
                         }}
                         run={run}
+                        dueHint={work.suggest[stage.id]?.s === "ready" ? (work.suggest[stage.id] as { dues: DueSuggestion[] }).dues.find((d) => d.todo_id === t.id)?.due : undefined}
+                        setWork={setWork}
                       />,
                     ])}
                     {slot(list.length, true)}
+                    <SuggestPanel project={project} stage={stage} byId={byId} work={work} setWork={setWork} run={run} />
                   </ul>
                 )}
               </div>
@@ -279,6 +283,8 @@ function TaskRow({
   onMove,
   onKeyMove,
   run,
+  dueHint,
+  setWork,
 }: {
   t: Todo;
   i: number;
@@ -293,6 +299,9 @@ function TaskRow({
   onMove: (to: Spot) => void;
   onKeyMove: (dir: -1 | 1) => void;
   run: Run;
+  /** A date the AI suggests for this task while it has none. */
+  dueHint?: string;
+  setWork: (f: (w: Work) => Work) => void;
 }) {
   const row = useRef<HTMLLIElement>(null);
   const checks = t.checklist ?? [];
@@ -360,8 +369,9 @@ function TaskRow({
           </span>
         )}
       </button>
-      <span className={cn("mt-1 shrink-0 text-xs tabular-nums", isOverdue(t) ? "font-semibold text-red-300 light:text-red-700" : "text-white/60")}>
-        {t.due ? `${format(dueDate(t.due), "M/d")} 마감` : "마감 없음"}
+      <span className="mt-1 flex shrink-0 flex-col items-end gap-1">
+        <span className={cn("text-xs tabular-nums", isOverdue(t) ? "font-semibold text-red-300 light:text-red-700" : "text-white/60")}>{t.due ? `${format(dueDate(t.due), "M/d")} 마감` : "마감 없음"}</span>
+        {!t.due && !t.done && dueHint && <DueChip todo={t} due={dueHint} setWork={setWork} run={run} />}
       </span>
       <TaskMenu t={t} project={project} stage={stage} index={i} onOpen={onOpen} onMove={onMove} run={run} />
     </li>

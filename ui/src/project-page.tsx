@@ -7,7 +7,7 @@ import { send } from "./project-api";
 import { ProjectDraftDialog } from "./project-draft";
 import { ProjectEdit } from "./project-edit";
 import { ProjectMap } from "./project-map";
-import { currentStages, locate, stageLines, stageStates, tasksOf, type Project } from "./projects";
+import { currentStages, locate, stageLines, stageStates, tasksOf, type DueSuggestion, type Project, type Suggestion } from "./projects";
 import type { Todo } from "./todo-detail";
 import { actions } from "./todo-item";
 
@@ -21,8 +21,11 @@ export type Work = {
   focus: string | null;
   /** Scroll the edit view to this once. */
   reveal: { stageId: string; todoId?: string } | null;
+  /** The AI's suggestions per stage id. Not tasks: they are kept here only so a tab switch does not lose them. */
+  suggest: Record<string, Suggest>;
 };
-const FRESH: Work = { expanded: null, draft: null, focus: null, reveal: null };
+export type Suggest = { s: "loading" } | { s: "ready"; tasks: Suggestion[]; dues: DueSuggestion[]; fromDocument: boolean };
+const FRESH: Work = { expanded: null, draft: null, focus: null, reveal: null, suggest: {} };
 
 /** Runs a change; `action` resolves to the toast text. With `undo`, the toast offers 되돌리기. */
 export type Run = (action: () => Promise<string>, undo?: () => Promise<unknown>) => Promise<boolean>;

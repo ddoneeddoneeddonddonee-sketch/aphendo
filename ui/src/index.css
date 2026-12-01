@@ -84,3 +84,15 @@ html.light body { color-scheme: light; }
 @media (prefers-reduced-motion: reduce) {
   .anim-drop-line, .anim-toast, .anim-flash { animation: none; }
 }
+
+/* AI suggestions. While it thinks, three dots wave in turn (slow in, slow out, 120ms apart). A chip the user
+   adopts first squashes a little (anticipation), then shrinks up and away on an ease-in because the decision is
+   made. Both are off under prefers-reduced-motion; the chip then leaves at once. */
+@keyframes think { 0%, 80%, 100% { transform: translateY(0); opacity: .45; } 40% { transform: translateY(-4px); opacity: 1; } }
+.anim-think { animation: think 1200ms cubic-bezier(.45, 0, .55, 1) infinite; animation-delay: calc(var(--i, 0) * 120ms); }
+@keyframes adopt-out { 0% { transform: none; opacity: 1; } 30% { transform: scale(1.04, .92); opacity: 1; } 100% { transform: translateY(-6px) scale(.9); opacity: 0; } }
+.anim-adopt { animation: adopt-out 240ms cubic-bezier(.4, 0, 1, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .anim-think { animation: none; opacity: .7; }
+  .anim-adopt { animation: none; opacity: 0; }
+}
