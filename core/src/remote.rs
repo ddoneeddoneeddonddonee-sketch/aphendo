@@ -300,6 +300,77 @@ pub async fn draft_project(cfg: &Config, text: &str, filename: &str, today: Naiv
     Ok(parse_payload::<ProjectDraft>(call_tool(cfg, "draft_project", args).await?, "name/stages")?.tidy())
 }
 
+/// A task already in the stage, as the AI sees it.
+#[derive(Debug, Clone, Serialize)]
+pub struct StageTask {
+    pub title: String,
+    pub due: Option<NaiveDate>,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StageView {
+    pub name: String,
+    pub tasks: Vec<StageTask>,
+}
+
+/// A task the AI suggests adding to a stage. Never stored until the user adopts it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SuggestedTask {
+    pub title: String,
+    #[serde(default, deserialize_with = "lenient_date")]
+    pub due: Option<NaiveDate>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// A due date the AI suggests for an existing task that has none, named by that task's title.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SuggestedDue {
+    pub title: String,
+    #[serde(default, deserialize_with = "lenient_date")]
+    pub due: Option<NaiveDate>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Suggestions {
+    #[serde(default)]
+    pub tasks: Vec<SuggestedTask>,
+    #[serde(default)]
+    pub dues: Vec<SuggestedDue>,
+}
+
+/// More than this is noise, whatever the server sends.
+const MAX_SUGGESTED: usize = 5;
+
+impl Suggestions {
+    /// Trimmed, without blank titles, bad dates or repeats, at most `MAX_SUGGESTED` tasks.
+    fn tidy(self) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let tasks = self
+            .tasks
+            .into_iter()
+            .filter_map(|t| Some(SuggestedTask { title: nonempty(Some(t.title))?, due: t.due, detail: nonempty(t.detail) }))
+            .filter(|t| seen.insert(t.title.clone()))
+            .take(MAX_SUGGESTED)
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let dues = self
+            .dues
+            .into_iter()
+            .filter_map(|d| Some(SuggestedDue { title: nonempty(Some(d.title))?, due: Some(d.due?) }))
+            .filter(|d| seen.insert(d.title.clone()))
+            .collect();
+        Suggestions { tasks, dues }
+    }
+}
+
+/// `text` is the project's source document text, empty when it has none.
+pub async fn suggest_tasks(cfg: &Config, project: &str, stages: &[StageView], stage: &str, text: &str, today: NaiveDate) -> Result<Suggestions, String> {
+    let args = serde_json::json!({ "project": project, "stages": stages, "stage": stage, "text": text, "today": today });
+    Ok(parse_payload::<Suggestions>(call_tool(cfg, "suggest_tasks", args).await?, "tasks/dues")?.tidy())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Character {
@@ -439,6 +510,26 @@ mod tests {
                 ]
             }
         );
+    }
+
+    #[test]
+    fn suggestions_drop_blanks_repeats_and_bad_dates_and_keep_the_task() {
+        let r = CallToolResult::structured(json!({
+            "tasks": [
+                { "title": " 증빙 안내 ", "due": "2026-12-20", "detail": " " },
+                { "title": "증빙 안내", "due": null, "detail": null },
+                { "title": "  ", "due": null, "detail": null },
+                { "title": "결과 보고", "due": "12/31", "detail": "학과별" },
+                { "title": "c" }, { "title": "d" }, { "title": "e" }, { "title": "f" }
+            ],
+            "dues": [{ "title": "취합", "due": "2026-12-15" }, { "title": "취합", "due": "2026-12-16" }, { "title": "회의", "due": "곧" }]
+        }));
+        let s = parse_payload::<Suggestions>(r, "tasks/dues").unwrap().tidy();
+        let titles: Vec<_> = s.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["증빙 안내", "결과 보고", "c", "d", "e"], "blank and repeated titles go, five at most");
+        assert_eq!((s.tasks[0].due, s.tasks[0].detail.clone()), (NaiveDate::from_ymd_opt(2026, 12, 20), None));
+        assert_eq!((s.tasks[1].due, s.tasks[1].detail.as_deref()), (None, Some("학과별")));
+        assert_eq!(s.dues, vec![SuggestedDue { title: "취합".into(), due: NaiveDate::from_ymd_opt(2026, 12, 15) }], "a due with no valid date is no suggestion");
     }
 
     #[test]

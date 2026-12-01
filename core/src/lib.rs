@@ -387,6 +387,10 @@ pub(crate) mod tests {
         context: Vec<serde_json::Value>,
         #[serde(default)]
         text: String,
+        #[serde(default)]
+        stage: String,
+        #[serde(default)]
+        stages: Vec<serde_json::Value>,
     }
 
     #[rmcp::tool_router(server_handler)]
@@ -410,9 +414,23 @@ pub(crate) mod tests {
             let tasks = serde_json::json!([{ "title": "계획서 제출", "due": "2026-08-31", "detail": null }, { "title": "결과 보고", "due": "27.02." }, { "title": " " }]);
             Ok(rmcp::model::CallToolResult::structured(serde_json::json!({ "name": name, "stages": [{ "name": "일정", "tasks": tasks }] })))
         }
+
+        /// Names its first task after the stage and the characters of document text that arrived; also sends a
+        /// blank, a repeat, a bad date, and dates for every task of the stage plus one it does not have.
+        #[rmcp::tool(description = "suggest")]
+        async fn suggest_tasks(&self, rmcp::handler::server::wrapper::Parameters(a): rmcp::handler::server::wrapper::Parameters<StubArgs>) -> Result<rmcp::model::CallToolResult, String> {
+            let have = a.stages.iter().find(|s| s["name"] == a.stage.as_str()).map(|s| s["tasks"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+            let mut dues: Vec<_> = have.iter().filter(|t| t["due"].is_null()).map(|t| serde_json::json!({ "title": t["title"], "due": "2026-12-15" })).collect();
+            dues.push(serde_json::json!({ "title": "없는 업무", "due": "2026-12-15" }));
+            let first = format!("{} 점검 ({}자, 기존 {}개)", a.stage, a.text.chars().count(), have.len());
+            Ok(rmcp::model::CallToolResult::structured(serde_json::json!({
+                "tasks": [{ "title": first, "due": "2026-12-20", "detail": null }, { "title": " ", "due": null }, { "title": format!(" {first} "), "due": null }, { "title": "결과 보고", "due": "12/31", "detail": "학과별" }],
+                "dues": dues,
+            })))
+        }
     }
 
-    /// A server with `split_todo`, `character_chat` and `draft_project` but not the older tools, shared by
+    /// A server with `split_todo`, `character_chat`, `draft_project` and `suggest_tasks` but not the older tools, shared by
     /// every test in the process.
     pub(crate) fn stub_server() {
         static ONCE: std::sync::Once = std::sync::Once::new();

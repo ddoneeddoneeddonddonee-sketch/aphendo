@@ -19,6 +19,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/projects/{id}/stages", post(add_stage))
         .route("/api/projects/{id}/stages/{stage}", patch(edit_stage).delete(delete_stage))
         .route("/api/projects/{id}/stages/{stage}/todos", post(add_to_stage))
+        .route("/api/projects/{id}/stages/{stage}/suggest", post(suggest))
         .route("/api/projects/{id}/place", put(place))
         .route("/api/projects/{id}/todos/{todo}", delete(unlink))
         .route("/api/todos/{id}/checklist", post(add_check))
@@ -230,6 +231,52 @@ async fn add_to_stage(State(app): State<App>, Path((id, stage)): Path<(String, S
     answer(true, r.map(|r| r.map(|(todo, matches)| StageAdded { todo, matches })))
 }
 
+/// The kept source document's text, or "" when the project has none or it can no longer be read: suggestions
+/// then rest on the stage names and tasks alone.
+async fn source_text(app: &App, source: Option<&store::SourceDoc>) -> String {
+    let Some(s) = source else { return String::new() };
+    let Ok(bytes) = tokio::fs::read(app.dir.join(&s.stored_as)).await else { return String::new() };
+    let name = s.filename.clone();
+    let text = tokio::task::spawn_blocking(move || doc_text::extract(&name, &bytes)).await.ok().and_then(Result::ok).unwrap_or_default();
+    doc_text::clip(&text, MAX_DOC_CHARS).0.to_string()
+}
+
+#[derive(Serialize)]
+struct DueFor {
+    todo_id: String,
+    title: String,
+    due: chrono::NaiveDate,
+}
+
+/// Ideas for one stage: tasks it might add, and dates for its tasks that have none. Nothing is stored.
+/// A suggested date names its task by title; it maps to that task's id, and a title that is not an
+/// undated task of the stage is dropped.
+async fn suggest(State(app): State<App>, Path((id, stage_id)): Path<(String, String)>) -> ApiResult {
+    let data = app.store.snapshot();
+    let Some(project) = data.projects.iter().find(|p| p.id == id) else { return Err((StatusCode::NOT_FOUND, "없는 프로젝트".into())) };
+    let Some(chosen) = project.stages.iter().find(|s| s.id == stage_id) else { return Err((StatusCode::NOT_FOUND, "없는 단계".into())) };
+    let todos: std::collections::HashMap<_, _> = data.todos.iter().map(|t| (t.id.as_str(), t)).collect();
+    let views: Vec<_> = project
+        .stages
+        .iter()
+        .map(|s| remote::StageView {
+            name: s.name.clone(),
+            tasks: s.todo_ids.iter().filter_map(|i| todos.get(i.as_str())).map(|t| remote::StageTask { title: t.title.clone(), due: t.due, done: t.done }).collect(),
+        })
+        .collect();
+    let undated: Vec<_> = chosen.todo_ids.iter().filter_map(|i| todos.get(i.as_str())).filter(|t| t.due.is_none() && !t.done).collect();
+    let text = source_text(&app, project.source.as_ref()).await;
+    let cfg = remote::Config::load(&app.dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let today = chrono::Local::now().date_naive();
+    let got = remote::suggest_tasks(&cfg, &project.name, &views, &chosen.name, &text, today).await.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let dues: Vec<_> = got
+        .dues
+        .into_iter()
+        .filter_map(|d| Some(DueFor { todo_id: undated.iter().find(|t| t.title.trim() == d.title)?.id.clone(), title: d.title, due: d.due? }))
+        .collect();
+    Ok(Json(serde_json::json!({ "tasks": got.tasks, "dues": dues, "from_document": !text.is_empty() })).into_response())
+}
+
 #[derive(Deserialize)]
 struct Place {
     todo_id: String,
@@ -357,6 +404,53 @@ mod tests {
         let (s, _) = send(&app, "DELETE", &format!("/api/projects/{pid}"), None).await;
         assert_eq!(s, StatusCode::NO_CONTENT);
         assert!(!dir.join("projects").join(pid).exists(), "the document goes with its project");
+    }
+
+    #[tokio::test]
+    async fn suggestions_name_the_stage_and_its_undated_tasks_and_store_nothing() {
+        use base64::Engine;
+        use crate::doc_text::tests::{hwpx_of, para};
+        crate::tests::stub_server();
+        let dir = std::env::temp_dir().join(format!("ct-suggest-api-{}", crate::store::new_id()));
+        let app = crate::router(dir.clone()).unwrap();
+        let (_, p) = send(&app, "POST", "/api/projects", Some(json!({ "name": "브릿지", "stages": ["접수", "심사"] }))).await;
+        let (pid, first, second) = (p["id"].as_str().unwrap(), p["stages"][0]["id"].as_str().unwrap(), p["stages"][1]["id"].as_str().unwrap());
+        let url = |stage: &str| format!("/api/projects/{pid}/stages/{stage}/suggest");
+        let add = |title: &'static str, due: Value| {
+            let app = app.clone();
+            let uri = format!("/api/projects/{pid}/stages/{first}/todos");
+            async move { send(&app, "POST", &uri, Some(json!({ "title": title, "due": due }))).await.1["todo"]["id"].as_str().unwrap().to_string() }
+        };
+        let undated = add("예산 계획서 취합", Value::Null).await;
+        add("안내문 발송", json!("2026-12-10")).await;
+        let (_, other) = send(&app, "POST", &format!("/api/projects/{pid}/stages/{second}/todos"), Some(json!({ "title": "다른 단계의 업무" }))).await;
+        let before = send(&app, "GET", "/api/state", None).await.1;
+
+        let (s, v) = send(&app, "POST", &url(first), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["tasks"], json!([
+            { "title": "접수 점검 (0자, 기존 2개)", "due": "2026-12-20", "detail": null },
+            { "title": "결과 보고", "due": null, "detail": "학과별" },
+        ]), "blank and repeated titles are dropped, a malformed date is dropped but the task stays");
+        assert_eq!(v["dues"], json!([{ "todo_id": undated, "title": "예산 계획서 취합", "due": "2026-12-15" }]), "a date maps to its undated task; a title the stage lacks is dropped");
+        assert_eq!(v["from_document"], false);
+        assert_eq!(send(&app, "GET", "/api/state", None).await.1, before, "suggesting stores nothing");
+        let (_, v) = send(&app, "POST", &url(second), None).await;
+        assert_eq!((v["dues"].clone(), v["tasks"][0]["title"].clone()), (json!([{ "todo_id": other["todo"]["id"], "title": "다른 단계의 업무", "due": "2026-12-15" }]), json!("심사 점검 (0자, 기존 1개)")), "each stage gets its own");
+
+        let (s, _) = send(&app, "POST", &url("nope"), None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _) = send(&app, "POST", &format!("/api/projects/nope/stages/{first}/suggest"), None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        let doc = hwpx_of(&[&para("AX브릿지 운영 계획")]);
+        let draft = json!({ "name": "문서 프로젝트", "stages": [{ "name": "접수", "tasks": [] }] });
+        let file = json!({ "filename": "운영 계획.hwpx", "data_base64": base64::engine::general_purpose::STANDARD.encode(&doc) });
+        let (s, p) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
+        assert_eq!(s, StatusCode::CREATED, "{p}");
+        let (s, v) = send(&app, "POST", &format!("/api/projects/{}/stages/{}/suggest", p["id"].as_str().unwrap(), p["stages"][0]["id"].as_str().unwrap()), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!((v["from_document"].clone(), v["tasks"][0]["title"].clone()), (json!(true), json!("접수 점검 (11자, 기존 0개)")), "the kept document's text goes with the request");
     }
 
     #[test]
