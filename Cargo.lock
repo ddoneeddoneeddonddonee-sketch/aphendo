@@ -740,8 +740,10 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "cfb",
  "chrono",
  "dirs 6.0.0",
+ "flate2",
  "pdf-extract",
  "quick-xml 0.42.0",
  "reqwest",

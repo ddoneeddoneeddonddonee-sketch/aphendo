@@ -9,7 +9,7 @@ export type DraftSource = { filename: string; chars: number; truncated: boolean 
 
 type Wire = { name: string; stages: { name: string; tasks: { title: string; due: string | null; detail: string | null }[] }[] };
 
-/** The file kinds this flow takes; .hwp is accepted only so the server can say how to convert it. */
+/** The file kinds this flow takes. */
 export const isDocument = (name: string) => /\.(pdf|hwpx|hwp)$/i.test(name);
 
 let next = 0;

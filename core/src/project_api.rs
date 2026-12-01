@@ -322,8 +322,10 @@ mod tests {
         let (_, v) = upload(&app, "긴 문서.hwpx", long).await;
         assert_eq!((v["source"]["truncated"].clone(), v["draft"]["name"].as_str().unwrap().ends_with("(60000자)")), (json!(true), true));
 
-        let (s, msg) = upload(&app, "계획.hwp", b"\xd0\xcf\x11\xe0".to_vec()).await;
-        assert_eq!((s, msg.as_str().unwrap()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, crate::doc_text::HWP_UNSUPPORTED));
+        let (s, msg) = upload(&app, "계획.docx", b"PK".to_vec()).await;
+        assert_eq!((s, msg.as_str().unwrap()), (StatusCode::UNSUPPORTED_MEDIA_TYPE, crate::doc_text::OTHER_UNSUPPORTED));
+        let (s, _) = upload(&app, "계획.hwp", b"\xd0\xcf\x11\xe0".to_vec()).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "a broken .hwp is read and refused, not turned away by kind");
         let (s, _) = upload(&app, "blank.hwpx", hwpx_of(&[&para(" ")])).await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
 

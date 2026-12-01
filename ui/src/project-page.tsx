@@ -112,7 +112,7 @@ export function ProjectPage({ projects, todos, onChanged, doc, onDoc }: { projec
         <button type="button" onClick={() => setCreating(!creating)} aria-expanded={creating} className="press-squash inline-flex items-center gap-1 rounded-full border border-dashed border-white/25 px-3 py-1 text-sm text-white/75 hover:bg-white/[0.06]">
           <Plus size={14} aria-hidden /> 새 프로젝트
         </button>
-        <label title="계획 문서(PDF·HWPX)를 넣으면 AI가 단계와 업무 초안을 만듭니다. 끌어다 놓아도 됩니다." className="press-squash inline-flex cursor-pointer items-center gap-1 rounded-full border border-dashed border-white/25 px-3 py-1 text-sm text-white/75 focus-within:border-orange-500/70 hover:bg-white/[0.06]">
+        <label title="계획 문서(PDF·HWP·HWPX)를 넣으면 AI가 단계와 업무 초안을 만듭니다. 끌어다 놓아도 됩니다." className="press-squash inline-flex cursor-pointer items-center gap-1 rounded-full border border-dashed border-white/25 px-3 py-1 text-sm text-white/75 focus-within:border-orange-500/70 hover:bg-white/[0.06]">
           <FileUp size={14} aria-hidden /> 문서로 만들기
           <input
             type="file"
@@ -164,7 +164,7 @@ export function ProjectPage({ projects, todos, onChanged, doc, onDoc }: { projec
           <div className="rounded-lg border border-dashed border-white/[0.18] p-6 text-sm text-white/70">
             <p className="font-semibold text-white/90">아직 프로젝트가 없습니다.</p>
             <p className="mt-1">여러 단계를 거치는 업무를 단계별로 묶어 관리합니다. 프로젝트 업무는 할 일 목록·캘린더의 할일과 같은 항목입니다.</p>
-            <p className="mt-1">계획 문서(PDF·HWPX)를 이 화면에 끌어다 놓거나 ‘문서로 만들기’로 고르면 단계와 업무 초안을 만들어 줍니다.</p>
+            <p className="mt-1">계획 문서(PDF·HWP·HWPX)를 이 화면에 끌어다 놓거나 ‘문서로 만들기’로 고르면 단계와 업무 초안을 만들어 줍니다.</p>
             <button type="button" className="press-squash mt-3 rounded-sm bg-orange-500 px-3 py-1.5 text-sm font-medium text-[#fff] hover:bg-orange-600" onClick={() => setCreating(true)}>
               첫 프로젝트 만들기
             </button>
