@@ -20,6 +20,7 @@ import { FollowUpTimeline } from "./timeline";
 import { cn } from "@/lib/utils";
 import { FinishTodo, TodoDetail, type Todo } from "./todo-detail";
 import { ProjectPage } from "./project-page";
+import { isDocument } from "./draft";
 import type { Project } from "./projects";
 
 type State = { captures: Capture[]; todos: Todo[]; calls?: CallNote[]; pending?: Pending[]; reports?: Report[]; projects?: Project[] };
@@ -118,9 +119,13 @@ async function asPngOrJpeg(file: Blob): Promise<Blob> {
 
 // A paste or drop only stages images; nothing goes to the analyzer until the user confirms.
 let stage: (images: Blob[]) => void = () => {};
+// Set while the 프로젝트 page is open: a plan document goes to its draft dialog instead.
+let takeDocument: ((doc: File) => void) | null = null;
 function upload(files: Blob[]) {
+  const doc = files.find((f): f is File => f instanceof File && isDocument(f.name));
+  if (doc && takeDocument) return setMsg(""), takeDocument(doc);
   const images = files.filter((f) => f.type.startsWith("image/"));
-  if (!images.length) return setMsg("이미지가 아닙니다. 캡처 후 Ctrl+V 하세요.");
+  if (!images.length) return setMsg(doc ? "프로젝트 화면에서 문서를 넣으면 프로젝트 초안을 만듭니다." : "이미지가 아닙니다. 캡처 후 Ctrl+V 하세요.");
   setMsg("");
   stage(images);
 }
@@ -680,6 +685,9 @@ function App() {
   const [dayOpen, setDayOpen] = useState<Date | null>(null);
   const [staged, setStaged] = useState<Blob[] | null>(null);
   stage = setStaged;
+  const [doc, setDoc] = useState<File | null>(null);
+  // A second document dropped while one is being drafted is ignored.
+  takeDocument = page === "projects" ? (f) => setDoc((d) => d ?? f) : null;
   const [viewing, setViewing] = useState<string | null>(null);
   const [enlarged, setEnlarged] = useState<string | null>(null);
   const [capturesOpen, setCapturesOpen] = useState(false);
@@ -796,7 +804,7 @@ function App() {
   }, []);
 
   const pending = state.pending ?? [];
-  const busy = !!(editing || adding || finishing || settingsOpen || staged || dayOpen || capturesOpen || viewing || enlarged || drawer || sideOpen);
+  const busy = !!(doc || editing || adding || finishing || settingsOpen || staged || dayOpen || capturesOpen || viewing || enlarged || drawer || sideOpen);
   // New look-alikes open the check by themselves, unless the user is in the middle of another popup.
   const seenPending = useRef(0);
   useEffect(() => {
@@ -1066,7 +1074,7 @@ function App() {
           {page === "weekly" ? (
             <WeeklyReport reports={state.reports} />
           ) : page === "projects" ? (
-            <ProjectPage projects={state.projects ?? []} todos={state.todos} onChanged={() => refresh()} />
+            <ProjectPage projects={state.projects ?? []} todos={state.todos} onChanged={() => refresh()} doc={doc} onDoc={setDoc} />
           ) : page === "stats" ? (
             <div className="mx-auto max-w-3xl space-y-8 p-6">
               <h1 className="text-xl font-semibold">통계</h1>
