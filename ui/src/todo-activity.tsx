@@ -3,7 +3,6 @@ import { format } from "date-fns";
 import { Link2, Pause, Play, Unlink } from "lucide-react";
 import { API, type CallNote } from "./api";
 import { cn } from "@/lib/utils";
-import { describeChange, newestFirst } from "./history";
 import type { Todo } from "./todo-detail";
 
 /** Empty string on success, else the text to show. */
@@ -91,27 +90,6 @@ export function LinkedCalls({ todo, calls, onChanged, onError }: { todo: Todo; c
             연결
           </button>
         </div>
-      )}
-    </div>
-  );
-}
-
-export function HistoryList({ todo }: { todo: Todo }) {
-  const rows = newestFirst(todo.history);
-  return (
-    <div className="text-xs text-white/50">
-      변경 이력
-      {rows.length ? (
-        <ul className="mt-1 max-h-40 space-y-0.5 overflow-y-auto">
-          {rows.map((c, i) => (
-            <li key={`${c.at}-${i}`} className="flex items-baseline gap-2 text-sm text-white/80">
-              <span className="w-[6.5rem] shrink-0 text-xs tabular-nums text-white/45">{format(new Date(c.at), "M/d HH:mm")}</span>
-              <span className="min-w-0 break-words">{describeChange(c)}</span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-1 text-sm text-white/45">아직 기록이 없습니다.</p>
       )}
     </div>
   );
