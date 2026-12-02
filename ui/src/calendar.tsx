@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import type { Todo } from "./todo-detail";
 import { TodoRow } from "./todo-item";
 import { BrandMark } from "./brand-mark";
+import { dayInfo, dayTone, TONE_TEXT } from "./holidays";
 
 /** Todos shown in a month cell before the rest collapse into "N개 더 보기". */
 const MONTH_ROWS = 3;
@@ -19,11 +20,29 @@ export const workWeek = (d: Date) => {
   return eachDayOfInterval({ start: mon, end: addDays(mon, 4) });
 };
 
+/** Weekend and holiday color for a date number; `plain` is used on ordinary days. */
+const toneText = (day: Date, plain: string) => {
+  const tone = dayTone(day);
+  return tone ? TONE_TEXT[tone] : plain;
+};
+
 const dayNum = (day: Date, selected: Date) =>
   cn(
     "flex size-7 items-center justify-center rounded-full text-sm tabular-nums",
-    isToday(day) ? "bg-orange-500 font-semibold text-[#fff]" : isSameDay(day, selected) ? "bg-white/15 font-semibold text-white" : "text-white/70",
+    isToday(day) ? "bg-orange-500 font-semibold text-[#fff]" : isSameDay(day, selected) ? "bg-white/15 font-semibold text-white" : toneText(day, "text-white/70"),
   );
+
+/** Holiday name in red, or the school anniversary as a quiet muted label with a dot. Truncates; the full name is in the cell's title. */
+function DayLabel({ info }: { info: NonNullable<ReturnType<typeof dayInfo>> }) {
+  return info.kind === "anniversary" ? (
+    <span className="flex min-w-0 items-center gap-1 text-xs text-white/55">
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-white/40" />
+      <span className="truncate">{info.name}</span>
+    </span>
+  ) : (
+    <span className={cn("min-w-0 truncate text-xs", TONE_TEXT.holiday)}>{info.name}</span>
+  );
+}
 
 /** Sunday-first month with the weekend. Each cell lists its first few todos (open first) and links to the full day. */
 export function MonthGrid({ month, byDay, selected, onDay }: { month: Date; byDay: ByDay; selected: Date; onDay: (d: Date) => void }) {
@@ -32,7 +51,7 @@ export function MonthGrid({ month, byDay, selected, onDay }: { month: Date; byDa
     <div className="flex min-h-full flex-col">
       <div className="sticky top-0 z-10 grid grid-cols-7 border-b border-white/[0.08] bg-background text-center text-xs font-medium text-white/50">
         {["일", "월", "화", "수", "목", "금", "토"].map((d, i) => (
-          <div key={d} className={cn("py-2", i === 0 && "text-red-400/80 light:text-red-600/80")}>
+          <div key={d} className={cn("py-2", i === 0 && TONE_TEXT.sunday, i === 6 && TONE_TEXT.saturday)}>
             {d}
           </div>
         ))}
@@ -42,9 +61,11 @@ export function MonthGrid({ month, byDay, selected, onDay }: { month: Date; byDa
         {days.map((day) => {
           const todos = byDay.get(key(day)) ?? [];
           const more = todos.length - MONTH_ROWS;
+          const info = dayInfo(day);
           return (
             <div
               key={key(day)}
+              title={info?.name}
               onClick={() => onDay(day)}
               className={cn(
                 "flex min-w-0 cursor-pointer flex-col border-b border-r border-white/[0.06] p-1 hover:bg-white/[0.02]",
@@ -57,6 +78,7 @@ export function MonthGrid({ month, byDay, selected, onDay }: { month: Date; byDa
                   {format(day, "d")}
                 </time>
                 {isToday(day) && <span className="text-xs font-semibold text-orange-500">오늘</span>}
+                {info && <DayLabel info={info} />}
               </div>
               <ul className="min-w-0 space-y-0.5">
                 {todos.slice(0, MONTH_ROWS).map((t) => (
@@ -83,12 +105,14 @@ export function MonthGrid({ month, byDay, selected, onDay }: { month: Date; byDa
         {days.map((day) => {
           const todos = byDay.get(key(day)) ?? [];
           const open = todos.filter((t) => !t.done).length;
+          const info = dayInfo(day);
           return (
             <button
               key={key(day)}
               type="button"
               onClick={() => onDay(day)}
-              aria-label={`${format(day, "M월 d일", { locale: ko })} 할일 ${todos.length}개${todos.length > 0 ? open > 0 ? ` · 미완료 ${open}개` : " · 모두 완료" : ""}`}
+              title={info?.name}
+              aria-label={`${format(day, "M월 d일", { locale: ko })}${info ? ` ${info.name}` : ""} 할일 ${todos.length}개${todos.length > 0 ? open > 0 ? ` · 미완료 ${open}개` : " · 모두 완료" : ""}`}
               className={cn("flex h-16 flex-col items-center gap-1 border-b border-r border-white/[0.06] pt-1.5", !isSameMonth(day, month) && "opacity-45")}
             >
               <span className={dayNum(day, selected)}>{format(day, "d")}</span>
@@ -126,20 +150,23 @@ export function WeekBoard({ anchor, byDay, onDay }: { anchor: Date; byDay: ByDay
         {days.map((day) => {
           const todos = byDay.get(key(day)) ?? [];
           const today = isToday(day);
+          const info = dayInfo(day);
+          const tone = dayTone(day);
           return (
             <section key={key(day)} className={cn("flex min-w-0 flex-col border-white/[0.06] lg:border-r", today && "bg-orange-500/[0.04]")} aria-label={format(day, "M월 d일 EEEE", { locale: ko })}>
               <button
                 type="button"
                 onClick={() => onDay(day)}
-                title="이 날짜의 할일 목록 · 추가"
+                title={info ? `${info.name} · 이 날짜의 할일 목록 · 추가` : "이 날짜의 할일 목록 · 추가"}
                 className={cn(
                   "sticky top-0 z-10 flex items-center gap-2 border-b px-3 py-2 text-left backdrop-blur",
                   today ? "border-orange-500 bg-orange-500/[0.12]" : "border-white/[0.08] bg-background/95",
                 )}
               >
-                <span className={cn("text-sm", today ? "font-semibold text-orange-300 light:text-orange-700" : "text-white/55")}>{format(day, "EEE", { locale: ko })}</span>
-                <span className={cn("text-lg font-semibold tabular-nums", today ? "text-orange-300 light:text-orange-700" : "text-white/90")}>{format(day, "M/d")}</span>
+                <span className={cn("text-sm", today ? "font-semibold text-orange-300 light:text-orange-700" : tone ? TONE_TEXT[tone] : "text-white/55")}>{format(day, "EEE", { locale: ko })}</span>
+                <span className={cn("text-lg font-semibold tabular-nums", today ? "text-orange-300 light:text-orange-700" : tone ? TONE_TEXT[tone] : "text-white/90")}>{format(day, "M/d")}</span>
                 {today && <span className="rounded bg-orange-500 px-1.5 py-0.5 text-xs font-semibold text-[#fff]">오늘</span>}
+                {info && <DayLabel info={info} />}
                 <span className="ml-auto text-xs tabular-nums text-white/45">{todos.length ? `${todos.length}개` : ""}</span>
               </button>
               {todos.length ? (
@@ -176,23 +203,25 @@ export function MiniCalendar({ anchor, byDay, onPick }: { anchor: Date; byDay: B
         </button>
       </div>
       <div className="grid grid-cols-7 text-center text-xs">
-        {["일", "월", "화", "수", "목", "금", "토"].map((d) => (
-          <span key={d} className="py-1 text-white/45">
+        {["일", "월", "화", "수", "목", "금", "토"].map((d, i) => (
+          <span key={d} className={cn("py-1", i === 0 ? TONE_TEXT.sunday : i === 6 ? TONE_TEXT.saturday : "text-white/45")}>
             {d}
           </span>
         ))}
         {monthDays(month).map((day) => {
           const open = (byDay.get(key(day)) ?? []).some((t) => !t.done);
+          const info = dayInfo(day);
           return (
             <button
               key={key(day)}
               type="button"
               onClick={() => onPick(day)}
-              aria-label={format(day, "M월 d일", { locale: ko }) + (open ? " · 할일 있음" : "")}
+              title={info?.name}
+              aria-label={format(day, "M월 d일", { locale: ko }) + (info ? ` ${info.name}` : "") + (open ? " · 할일 있음" : "")}
               className={cn(
                 "relative mx-auto flex size-7 items-center justify-center rounded-full tabular-nums hover:bg-white/10",
                 !isSameMonth(day, month) && "opacity-40",
-                isToday(day) ? "bg-orange-500 font-semibold text-[#fff] hover:bg-orange-600" : isSameDay(day, anchor) ? "bg-white/15 font-semibold" : "text-white/80",
+                isToday(day) ? "bg-orange-500 font-semibold text-[#fff] hover:bg-orange-600" : isSameDay(day, anchor) ? "bg-white/15 font-semibold" : toneText(day, "text-white/80"),
               )}
             >
               {format(day, "d")}

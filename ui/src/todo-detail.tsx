@@ -44,13 +44,13 @@ export type Repeat = "weekly" | "monthly";
 export const REPEAT_LABEL: Record<Repeat, string> = { weekly: "매주", monthly: "매월" };
 
 type Text = "title" | "sender" | "method" | "contact" | "detail";
-const FIELDS: { key: Text; label: string; long?: boolean }[] = [
+const TITLE_FIELD: { key: Text; label: string } = { key: "title", label: "제출내용 (업무내용)" };
+const PAIRED_FIELDS: { key: Text; label: string }[] = [
   { key: "sender", label: "발신자 (업무지시자)" },
-  { key: "title", label: "제출내용 (업무내용)", long: true },
-  { key: "method", label: "제출방법 (보고방법)", long: true },
   { key: "contact", label: "담당자 (문의처)" },
-  { key: "detail", label: "비고", long: true },
+  { key: "method", label: "제출방법 (보고방법)" },
 ];
+const DETAIL_FIELD: { key: Text; label: string } = { key: "detail", label: "비고" };
 
 /** Asked before a popup with unsaved edits closes. */
 export function DiscardBar({ onKeep, onDiscard }: { onKeep: () => void; onDiscard: () => void }) {
@@ -177,13 +177,26 @@ export function TodoDetail({
 
   const input = "mt-1 w-full rounded-sm border border-white/[0.12] bg-white/[0.03] px-2 py-1.5 text-sm text-white outline-none focus:border-orange-500/60";
   const btn = "rounded-sm px-3 py-1.5 text-sm";
+  const textField = ({ key, label }: { key: Text; label: string }) => (
+    <label key={key} className="block min-w-0 text-xs text-white/50">
+      {label}
+      <textarea
+        rows={2}
+        className={cn(input, "resize-y")}
+        required={key === "title"}
+        data-autofocus={(onDraft && key === "detail") || undefined}
+        value={form[key] ?? ""}
+        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+      />
+    </label>
+  );
   return (
     <div className="absolute inset-0 z-40 flex items-start justify-center bg-black/60 p-4" onClick={guard.request}>
       <form
         ref={ref}
         role="dialog"
         aria-label={isNew ? "할일 추가" : "할일 상세"}
-        className={cn("flex max-h-full w-full flex-col overflow-y-auto rounded-lg border border-white/[0.1] bg-popup shadow-2xl", imageUrlOf ? "max-w-4xl" : "max-w-md")}
+        className={cn("flex max-h-full w-full flex-col overflow-y-auto rounded-lg border border-white/[0.1] bg-popup shadow-2xl", imageUrlOf ? "max-w-4xl" : "max-w-2xl")}
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();
@@ -228,35 +241,22 @@ export function TodoDetail({
                 이전 할일 · <span className="text-white/80">{parent.title}</span>
               </p>
             )}
-            {FIELDS.map(({ key, label, long }) => (
-              <label key={key} className="block text-xs text-white/50">
-                {label}
-                {long ? (
-                  <textarea
-                    rows={2}
-                    className={cn(input, "resize-y")}
-                    required={key === "title"}
-                    data-autofocus={(onDraft && key === "detail") || undefined}
-                    value={form[key] ?? ""}
-                    onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-                  />
-                ) : (
-                  <input className={input} value={form[key] ?? ""} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
-                )}
+            {textField(TITLE_FIELD)}
+            <div className={cn("grid gap-3", !imageUrlOf && "sm:grid-cols-2")}>
+              {PAIRED_FIELDS.map(textField)}
+              <label className="block min-w-0 text-xs text-white/50">
+                제출기한 (마감일자)
+                <div className="flex gap-2">
+                  <input type="date" className={input} min={period?.start} max={period?.end} value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} />
+                  {form.due && !period && (
+                    <button type="button" className={cn(btn, "mt-1 shrink-0 border border-white/[0.1] text-xs text-white/60 hover:bg-white/10")} onClick={() => setForm({ ...form, due: "" })}>
+                      마감 없음
+                    </button>
+                  )}
+                </div>
               </label>
-            ))}
-
-            <label className="block text-xs text-white/50">
-              제출기한 (마감일자)
-              <div className="flex gap-2">
-                <input type="date" className={input} min={period?.start} max={period?.end} value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} />
-                {form.due && !period && (
-                  <button type="button" className={cn(btn, "mt-1 shrink-0 border border-white/[0.1] text-xs text-white/60 hover:bg-white/10")} onClick={() => setForm({ ...form, due: "" })}>
-                    마감 없음
-                  </button>
-                )}
-              </div>
-            </label>
+            </div>
+            {textField(DETAIL_FIELD)}
 
             <label className="block text-xs text-white/50">
               반복
