@@ -232,7 +232,11 @@ function DraftInput({ stage, index, project, work, setWork, run }: { stage: Stag
         created = r.todo.id;
         return r.matches.length ? `추가했습니다 · 비슷한 업무가 이미 ${r.matches.length}개 있습니다. 확인해 보세요.` : "추가했습니다";
       },
-      () => send(`/api/todos/${created}`, "DELETE"),
+      // Undoing an add leaves nothing behind, not even a trash entry.
+      async () => {
+        await send(`/api/todos/${created}`, "DELETE");
+        await send(`/api/trash/purge`, "POST", { ids: [created], confirm: true });
+      },
     );
     setBusy(false);
     // The next one goes right after the one just added, so a run of Enters keeps the typed order.
@@ -558,7 +562,7 @@ function TaskMenu({ t, project, stage, index, onOpen, onMove, run }: { t: Todo; 
           {mode === "delete" && (
             <div className="space-y-2 p-1.5">
               <p className="break-keep text-sm text-white/85">
-                ‘{t.title}’ 업무를 완전히 삭제할까요? 프로젝트뿐 아니라 할 일 목록과 캘린더에서도 사라지고, 세부 체크리스트·댓글·변경 이력도 함께 지워집니다. 되돌릴 수 없습니다.
+                ‘{t.title}’ 업무를 휴지통으로 옮길까요? 프로젝트뿐 아니라 할 일 목록과 캘린더에서도 사라집니다. 휴지통에서 복구하면 세부 체크리스트·댓글·변경 이력과 함께 이 단계로 돌아옵니다.
               </p>
               <p className="text-xs text-white/60">프로젝트에서만 빼려면 ‘프로젝트에서 빼기’를 쓰세요.</p>
               <div className="flex justify-end gap-1.5">
@@ -572,7 +576,7 @@ function TaskMenu({ t, project, stage, index, onOpen, onMove, run }: { t: Todo; 
                     close();
                     run(async () => {
                       await send(`/api/todos/${t.id}`, "DELETE");
-                      return "업무를 삭제했습니다";
+                      return "업무를 휴지통으로 옮겼습니다";
                     });
                   }}
                 >

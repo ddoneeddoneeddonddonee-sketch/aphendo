@@ -95,6 +95,54 @@ pub(super) fn forget(d: &mut Data, todo_id: &str) {
     }
 }
 
+/// Where a deleted project task was: ids to find the spot again, and the project's name then to tell the
+/// user (and the todo's history) which project it could not go back to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct ProjectPlace {
+    project_id: String,
+    project: String,
+    stage_id: String,
+    index: usize,
+}
+
+impl ProjectPlace {
+    pub(super) fn project(&self) -> &str {
+        &self.project
+    }
+}
+
+/// Takes a todo out of its stage as it goes to the trash, returning where it was.
+pub(super) fn take_place(d: &mut Data, todo_id: &str) -> Option<ProjectPlace> {
+    let (pi, si, i) = locate(d, todo_id)?;
+    let (p, s) = (&d.projects[pi], &d.projects[pi].stages[si]);
+    let place = ProjectPlace { project_id: p.id.clone(), project: p.name.clone(), stage_id: s.id.clone(), index: i };
+    forget(d, todo_id);
+    Some(place)
+}
+
+/// Puts a restored todo back at its place, as long as the project and the stage are still there and the
+/// project's period takes the todo's date. Otherwise the todo stays outside projects, logged as unlinked,
+/// and the project's name comes back.
+pub(super) fn put_back(d: &mut Data, todo_id: &str, place: &ProjectPlace) -> Result<(), String> {
+    let pi = d.projects.iter().position(|p| p.id == place.project_id);
+    let spot = pi.and_then(|pi| Some((pi, stage_at(&d.projects[pi], &place.stage_id).ok()?)));
+    let due = d.todos.iter().find(|t| t.id == todo_id).and_then(|t| t.due);
+    match spot {
+        Some((pi, si)) if check_due(d, pi, due).is_ok() => {
+            let ids = &mut d.projects[pi].stages[si].todo_ids;
+            ids.insert(place.index.min(ids.len()), todo_id.to_string());
+            Ok(())
+        }
+        _ => {
+            let project = pi.map_or_else(|| place.project.clone(), |pi| d.projects[pi].name.clone());
+            if let Some(t) = d.todos.iter_mut().find(|t| t.id == todo_id) {
+                t.log(Utc::now(), ChangeKind::ProjectUnlinked { project: project.clone() });
+            }
+            Err(project)
+        }
+    }
+}
+
 fn project_at(d: &Data, id: &str) -> Result<usize, Refused> {
     d.projects.iter().position(|p| p.id == id).ok_or(Refused::Missing("없는 프로젝트"))
 }
@@ -940,5 +988,98 @@ mod tests {
         ok(s.edit_project("p1", None, day(1, 1), day(12, 31)));
         assert_eq!(s.update_todo("t1", date(day(5, 5))).unwrap(), Ok(()), "an undated legacy task does not block the period");
         assert_eq!(get(&s, "t1").due, day(5, 5));
+    }
+
+    #[test]
+    fn a_deleted_project_task_comes_back_to_its_stage_with_its_checklist_and_notes() {
+        let dir = tmp();
+        let s = Store::open(&dir).unwrap();
+        let p = ok(create(&s, "브릿지", stages(&["계획", "심사"]), None));
+        let ids: Vec<String> = ["공고문 작성", "접수 안내", "심사표 준비"].iter().map(|t| todo(&s, t)).collect();
+        for (i, id) in ids.iter().enumerate() {
+            ok(s.place(&p.id, id, &p.stages[0].id, i));
+        }
+        ok(s.add_check(&ids[1], "첨부 확인"));
+        ok(s.add_note(&ids[1], "담당자에게 문의함"));
+        let before = get(&s, &ids[1]);
+        assert!(s.delete_todo(&ids[1]).unwrap());
+        assert!(s.delete_todo(&ids[0]).unwrap());
+        assert_eq!(layout(&s, &p.id)[0], row("계획", &["심사표 준비"]), "a trashed todo leaves no id in its stage");
+        assert_eq!(s.trash_items()[0].original_location, "프로젝트 · 브릿지");
+
+        let s = Store::open(&dir).unwrap();
+        let restored = s.restore_trash(&[ids[0].clone(), ids[1].clone()]).unwrap();
+        assert_eq!((restored.count, restored.outside_project.len()), (2, 0));
+        assert_eq!(layout(&s, &p.id)[0], row("계획", &["공고문 작성", "접수 안내", "심사표 준비"]), "both come back in their old order");
+        assert_eq!(serde_json::to_value(get(&s, &ids[1])).unwrap(), serde_json::to_value(before).unwrap(), "checklist, notes and history survive the trash");
+    }
+
+    #[test]
+    fn a_task_the_project_no_longer_takes_is_restored_outside_it() {
+        let s = Store::open(&tmp()).unwrap();
+        let p = ok(create(&s, "브릿지", stages(&["계획", "심사"]), None));
+        let (a, b, c) = (todo(&s, "공고문 작성"), todo(&s, "접수 안내"), todo(&s, "심사표 준비"));
+        ok(s.place(&p.id, &a, &p.stages[0].id, 0));
+        ok(s.place(&p.id, &b, &p.stages[1].id, 0));
+        ok(s.place(&p.id, &c, &p.stages[1].id, 1));
+        for id in [&a, &b, &c] {
+            s.delete_todo(id).unwrap();
+        }
+        ok(s.edit_project(&p.id, None, day(7, 1), day(12, 31)));
+        ok(s.delete_stage(&p.id, &p.stages[1].id, None));
+
+        let restored = s.restore_trash(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(restored.count, 2);
+        let mut outside: Vec<_> = restored.outside_project.iter().map(|u| (u.title.as_str(), u.project.as_str())).collect();
+        outside.sort();
+        assert_eq!(outside, [("공고문 작성", "브릿지"), ("접수 안내", "브릿지")], "a due outside the new period, and a stage that is gone");
+        assert_eq!(layout(&s, &p.id), vec![row("계획", &[])]);
+        assert_eq!(kinds(&s, &a).last(), Some(&ChangeKind::ProjectUnlinked { project: "브릿지".into() }));
+        assert_eq!(get(&s, &a).due, day(6, 1), "the todo keeps its date");
+
+        ok(s.delete_project(&p.id));
+        let restored = s.restore_trash(&[c.clone()]).unwrap();
+        assert_eq!(restored.outside_project[0].project, "브릿지", "a deleted project is named as it was");
+        assert!(s.snapshot().todos.iter().any(|t| t.id == c));
+    }
+
+    #[test]
+    fn purging_a_project_task_leaves_the_project_whole() {
+        let s = Store::open(&tmp()).unwrap();
+        let p = ok(create(&s, "브릿지", stages(&["계획"]), None));
+        let (a, b) = (todo(&s, "공고문 작성"), todo(&s, "접수 안내"));
+        ok(s.place(&p.id, &a, &p.stages[0].id, 0));
+        ok(s.place(&p.id, &b, &p.stages[0].id, 1));
+        s.delete_todo(&a).unwrap();
+        assert_eq!(s.purge_trash(&[a.clone()]).unwrap(), 1);
+        let d = s.snapshot();
+        assert_eq!(d.projects[0].stages[0].todo_ids, vec![b]);
+        assert!(d.todos.iter().all(|t| t.id != a) && s.trash_items().is_empty());
+    }
+
+    #[test]
+    fn stores_from_either_branch_load_in_every_combination() {
+        let todo = serde_json::json!({"id": "t1", "capture_id": "", "title": "보고", "due": "2026-06-01", "detail": null, "done": false, "created_at": "2026-05-01T00:00:00Z"});
+        let trash = serde_json::json!([{"deleted_at": "2026-05-02T00:00:00Z", "deleted_by": "local", "content": {"kind": "todo", "value": todo}}]);
+        let project = serde_json::json!([{"id": "p1", "name": "브릿지", "created_at": "2026-05-01T00:00:00Z", "start": "2026-01-01", "end": "2026-12-31",
+            "stages": [{"id": "s1", "name": "계획", "todo_ids": []}]}]);
+        for (with_trash, with_projects) in [(false, false), (true, false), (false, true), (true, true)] {
+            let dir = tmp();
+            let mut old = serde_json::json!({"captures": [], "todos": []});
+            if with_trash {
+                old["trash"] = trash.clone();
+            }
+            if with_projects {
+                old["projects"] = project.clone();
+            }
+            std::fs::write(dir.join("store.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+            let s = Store::open(&dir).unwrap();
+            assert_eq!((s.trash_items().len(), s.snapshot().projects.len()), (usize::from(with_trash), usize::from(with_projects)));
+            if with_trash {
+                let restored = s.restore_trash(&["t1".into()]).unwrap();
+                assert_eq!((restored.count, restored.outside_project.len()), (1, 0), "a record from before projects has no place to go back to");
+                assert!(get(&s, "t1").checklist.is_empty());
+            }
+        }
     }
 }
