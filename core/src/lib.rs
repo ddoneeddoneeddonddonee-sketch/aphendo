@@ -245,10 +245,7 @@ async fn patch_todo(State(app): State<App>, Path(id): Path<String>, Json(p): Jso
     if p.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         return Err((StatusCode::BAD_REQUEST, "업무내용은 비울 수 없습니다".into()));
     }
-    match app.store.update_todo(&id, p).map_err(internal)? {
-        true => Ok(StatusCode::NO_CONTENT.into_response()),
-        false => Err((StatusCode::NOT_FOUND, "없는 할일".into())),
-    }
+    project_api::answer(false, app.store.update_todo(&id, p))
 }
 
 async fn finish_todo(State(app): State<App>, Path(id): Path<String>, Json(f): Json<store::Finish>) -> ApiResult {
@@ -412,7 +409,7 @@ pub(crate) mod tests {
             let first: String = a.text.lines().next().unwrap_or_default().chars().take(20).collect();
             let name = format!("{first} ({}자)", a.text.chars().count());
             let tasks = serde_json::json!([{ "title": "계획서 제출", "due": "2026-08-31", "detail": null }, { "title": "결과 보고", "due": "27.02." }, { "title": " " }]);
-            Ok(rmcp::model::CallToolResult::structured(serde_json::json!({ "name": name, "stages": [{ "name": "일정", "tasks": tasks }] })))
+            Ok(rmcp::model::CallToolResult::structured(serde_json::json!({ "name": name, "stages": [{ "name": "일정", "tasks": tasks }], "period": { "start": "2026-08-01", "end": "2027-02-28" } })))
         }
 
         /// Names its first task after the stage and the characters of document text that arrived; also sends a

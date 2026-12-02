@@ -7,7 +7,7 @@ import { send } from "./project-api";
 import { ProjectDraftDialog } from "./project-draft";
 import { ProjectEdit } from "./project-edit";
 import { ProjectMap } from "./project-map";
-import { currentStages, locate, stageLines, stageStates, tasksOf, type DueSuggestion, type Project, type Suggestion } from "./projects";
+import { currentStages, locate, periodOf, stageLines, stageStates, tasksOf, type DueSuggestion, type Project, type Suggestion } from "./projects";
 import type { Todo } from "./todo-detail";
 import { actions } from "./todo-item";
 
@@ -16,7 +16,7 @@ export type Work = {
   /** Open stages; null until the user folds or unfolds one, meaning only the current stage is open. */
   expanded: string[] | null;
   /** The inline add box: where it sits and what is typed so far. */
-  draft: { stageId: string; index: number; text: string } | null;
+  draft: { stageId: string; index: number; text: string; due: string } | null;
   /** The task last opened or moved, highlighted in both views. */
   focus: string | null;
   /** Scroll the edit view to this once. */
@@ -148,9 +148,9 @@ export function ProjectPage({ projects, todos, onChanged, doc, onDoc }: { projec
       {creating && (
         <NewProject
           onCancel={() => setCreating(false)}
-          onCreate={async (name, stages) => {
+          onCreate={async (name, start, end, stages) => {
             try {
-              const p = await send<Project>("/api/projects", "POST", { name, stages });
+              const p = await send<Project>("/api/projects", "POST", { name, start, end, stages });
               await onChanged();
               select(p.id);
               setCreating(false);
@@ -324,6 +324,7 @@ function ProjectHeader({ project, byId, run, onDeleted }: { project: Project; by
           </HeaderMenu>
         )}
       </div>
+      <PeriodRow project={project} run={run} />
       {project.source && (
         <a
           href={`${API}/api/projects/${project.id}/source`}
@@ -335,6 +336,66 @@ function ProjectHeader({ project, byId, run, onDeleted }: { project: Project; by
           <span className="truncate">근거 문서: {project.source.filename}</span>
         </a>
       )}
+    </div>
+  );
+}
+
+/** The project's period as two date inputs. A change is saved once both ends are set and in order; the server
+ *  refuses a period that leaves an open task outside it, and the inputs then go back to what is stored. */
+function PeriodRow({ project, run }: { project: Project; run: Run }) {
+  const [start, setStart] = useState(project.start ?? "");
+  const [end, setEnd] = useState(project.end ?? "");
+  useEffect(() => {
+    setStart(project.start ?? "");
+    setEnd(project.end ?? "");
+  }, [project.start, project.end]);
+  const has = !!periodOf(project);
+  // Typing a year passes through years like 0002 on the way; save only once the input has been left alone.
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const later = (next: { start: string; end: string }) => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => save(next), 700);
+  };
+  const save = async (next: { start: string; end: string }) => {
+    if (!next.start || !next.end || next.start > next.end || (next.start === project.start && next.end === project.end)) return;
+    const was = { start: project.start, end: project.end };
+    const ok = await run(
+      async () => (await send(`/api/projects/${project.id}`, "PATCH", next), "프로젝트 기간을 바꿨습니다"),
+      was.start && was.end ? () => send(`/api/projects/${project.id}`, "PATCH", was) : undefined,
+    );
+    if (!ok) (setStart(project.start ?? ""), setEnd(project.end ?? ""));
+  };
+  const input = "rounded-sm border bg-white/[0.04] px-1.5 py-0.5 text-sm tabular-nums text-white outline-none focus:border-orange-500/70";
+  return (
+    <div data-period className="flex basis-full flex-wrap items-center gap-x-2 gap-y-1 text-xs text-white/65">
+      <span>프로젝트 기간</span>
+      <input
+        type="date"
+        required
+        aria-label="프로젝트 시작일"
+        className={cn(input, start ? "border-white/[0.15]" : "border-red-400/70")}
+        value={start}
+        max={end || undefined}
+        onChange={(e) => {
+          setStart(e.target.value);
+          later({ start: e.target.value, end });
+        }}
+      />
+      <span aria-hidden>~</span>
+      <input
+        type="date"
+        required
+        aria-label="프로젝트 종료일"
+        className={cn(input, end ? "border-white/[0.15]" : "border-red-400/70")}
+        value={end}
+        min={start || undefined}
+        onChange={(e) => {
+          setEnd(e.target.value);
+          later({ start, end: e.target.value });
+        }}
+      />
+      {!has && <span className="break-keep text-red-300 light:text-red-700">기간을 정해야 업무 날짜를 추가하거나 바꿀 수 있습니다.</span>}
     </div>
   );
 }
@@ -354,17 +415,20 @@ function HeaderMenu({ onClose, children }: { onClose: () => void; children: Reac
   );
 }
 
-function NewProject({ onCreate, onCancel }: { onCreate: (name: string, stages: string[]) => Promise<string>; onCancel: () => void }) {
+function NewProject({ onCreate, onCancel }: { onCreate: (name: string, start: string, end: string, stages: string[]) => Promise<string>; onCancel: () => void }) {
   const [name, setName] = useState("");
   const [stages, setStages] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
   const [error, setError] = useState("");
   const ref = useRef<HTMLDivElement>(null);
   useLayer(onCancel, ref);
+  const ranged = !!start && !!end && start <= end;
   const submit = async () => {
     const lines = stageLines(stages);
     if (!name.trim()) return setError("프로젝트 이름을 입력하세요");
     if (!lines.length) return setError("단계를 한 줄에 하나씩 입력하세요");
-    setError(await onCreate(name, lines));
+    setError(await onCreate(name, start, end, lines));
   };
   return (
     <div ref={ref} tabIndex={-1} className="anim-rise mb-5 space-y-3 rounded-lg border border-white/[0.14] bg-surface p-4 outline-none">
@@ -372,16 +436,29 @@ function NewProject({ onCreate, onCancel }: { onCreate: (name: string, stages: s
         프로젝트 이름
         <input autoFocus className={cn(field, "mt-1")} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 2026 브릿지교과목" />
       </label>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block text-xs text-white/65">
+          시작일
+          <input type="date" required className={cn(field, "mt-1 w-40")} value={start} max={end || undefined} onChange={(e) => setStart(e.target.value)} />
+        </label>
+        <span aria-hidden className="pb-2 text-white/50">~</span>
+        <label className="block text-xs text-white/65">
+          종료일
+          <input type="date" required className={cn(field, "mt-1 w-40")} value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} />
+        </label>
+        <p className="min-w-0 flex-1 basis-48 pb-1.5 text-xs text-white/55">업무 날짜는 이 기간 안에서만 정할 수 있습니다.</p>
+      </div>
       <label className="block text-xs text-white/65">
         큰 단계 (한 줄에 하나, 위에서 아래 순서)
         <textarea rows={5} className={cn(field, "mt-1 resize-y")} value={stages} onChange={(e) => setStages(e.target.value)} placeholder={"계획·공고\n신청서 접수\n심사\n결과 안내"} />
       </label>
       {error && <p className="text-xs text-red-300 light:text-red-700">{error}</p>}
-      <div className="flex justify-end gap-2">
+      <div className="flex items-center justify-end gap-2">
+        {start && end && start > end && <p className="mr-auto text-xs text-red-300 light:text-red-700">시작일이 종료일보다 늦습니다</p>}
         <button type="button" className="rounded-sm border border-white/[0.12] px-3 py-1.5 text-sm hover:bg-white/10" onClick={onCancel}>
           취소
         </button>
-        <button type="button" className="press-squash rounded-sm bg-orange-500 px-3 py-1.5 text-sm font-medium text-[#fff] hover:bg-orange-600" onClick={submit}>
+        <button type="button" disabled={!ranged} title={ranged ? undefined : "시작일과 종료일을 정하세요"} className="press-squash rounded-sm bg-orange-500 px-3 py-1.5 text-sm font-medium text-[#fff] hover:bg-orange-600 disabled:opacity-40" onClick={submit}>
           만들기
         </button>
       </div>

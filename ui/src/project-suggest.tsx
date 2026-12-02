@@ -4,7 +4,7 @@ import { Plus, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { send } from "./project-api";
 import type { Run, Suggest, Work } from "./project-page";
-import { sameTask, type Project, type Stage, type Suggestion } from "./projects";
+import { clampTo, defaultDue, inPeriod, periodOf, sameTask, type Project, type Stage, type Suggestion } from "./projects";
 import type { Todo } from "./todo-detail";
 import { dueDate } from "./todo-item";
 
@@ -21,6 +21,9 @@ export function SuggestPanel({ project, stage, byId, work, setWork, run }: { pro
   const state = work.suggest[stage.id];
   const loading = state?.s === "loading";
   const [leaving, setLeaving] = useState<string[]>([]);
+  /** Title → the date chosen so far, for a suggestion whose own date is missing or outside the period. */
+  const [picking, setPicking] = useState<Record<string, string>>({});
+  const period = periodOf(project);
   const adopting = useRef(new Set<string>());
   const patch = (next: Suggest | null) =>
     setWork((w) => {
@@ -41,13 +44,14 @@ export function SuggestPanel({ project, stage, byId, work, setWork, run }: { pro
       }
     });
 
-  const adopt = async (s: Suggestion) => {
+  const needsDate = (s: Suggestion) => !s.due || !period || !inPeriod(period, s.due);
+  const adopt = async (s: Suggestion, due: string) => {
     if (adopting.current.has(s.title)) return;
     adopting.current.add(s.title);
     let created = "";
     const ok = await run(
       async () => {
-        const r = await send<{ todo: Todo; matches: { todo_id: string }[] }>(`/api/projects/${project.id}/stages/${stage.id}/todos`, "POST", { title: s.title, due: s.due, detail: s.detail });
+        const r = await send<{ todo: Todo; matches: { todo_id: string }[] }>(`/api/projects/${project.id}/stages/${stage.id}/todos`, "POST", { title: s.title, due, detail: s.detail });
         created = r.todo.id;
         return r.matches.length ? `‘${s.title}’을 추가했습니다 · 비슷한 업무가 이미 ${r.matches.length}개 있습니다. 확인해 보세요.` : `‘${s.title}’을 추가했습니다`;
       },
@@ -70,6 +74,7 @@ export function SuggestPanel({ project, stage, byId, work, setWork, run }: { pro
       setLeaving((l) => l.filter((t) => t !== s.title));
     }
     adopting.current.delete(s.title);
+    setPicking(({ [s.title]: _, ...rest }) => rest);
   };
 
   const ready = state?.s === "ready" ? state : null;
@@ -109,6 +114,7 @@ export function SuggestPanel({ project, stage, byId, work, setWork, run }: { pro
         <ul aria-label="AI 추천 업무" className="mt-1.5 space-y-1">
           {ready.tasks.map((s, i) => {
             const same = sameTask(project, byId, s.title);
+            const choosing = picking[s.title];
             return (
               <li key={s.title} style={{ "--i": i } as React.CSSProperties} className={cn("anim-rise flex items-center gap-2 rounded-md border px-2.5 py-1.5", same ? "border-white/[0.1] bg-white/[0.02]" : "border-orange-500/30 bg-orange-500/[0.05]", leaving.includes(s.title) && "anim-adopt")}>
                 <span className="min-w-0 flex-1">
@@ -121,16 +127,36 @@ export function SuggestPanel({ project, stage, byId, work, setWork, run }: { pro
                     s.detail && <span className="block break-keep text-xs text-white/55">{s.detail}</span>
                   )}
                 </span>
-                {s.due && <span className="shrink-0 text-xs tabular-nums text-white/65">{shortDate(s.due)} 마감</span>}
+                {choosing !== undefined ? (
+                  <input
+                    type="date"
+                    required
+                    autoFocus
+                    aria-label={`‘${s.title}’ 마감일`}
+                    min={period?.start}
+                    max={period?.end}
+                    value={choosing}
+                    onChange={(e) => setPicking((p) => ({ ...p, [s.title]: e.target.value }))}
+                    className="anim-rise w-36 shrink-0 rounded-sm border border-white/[0.15] bg-white/[0.04] px-1.5 py-0.5 text-xs text-white outline-none focus:border-orange-500/70"
+                  />
+                ) : (
+                  s.due && <span className={cn("shrink-0 text-xs tabular-nums", needsDate(s) ? "text-red-300 light:text-red-700" : "text-white/65")}>{shortDate(s.due)} 마감{needsDate(s) && " · 기간 밖"}</span>
+                )}
                 <button
                   type="button"
-                  disabled={leaving.includes(s.title)}
-                  onClick={() => adopt(s)}
+                  disabled={leaving.includes(s.title) || !period || (choosing !== undefined && (!choosing || !inPeriod(period, choosing)))}
+                  title={period ? undefined : "프로젝트 기간을 먼저 정하세요"}
+                  onClick={() => {
+                    if (!period) return;
+                    if (!needsDate(s)) return adopt(s, s.due!);
+                    if (choosing === undefined) return setPicking((p) => ({ ...p, [s.title]: s.due ? clampTo(period, s.due) : defaultDue(period, stage, byId) }));
+                    adopt(s, choosing);
+                  }}
                   aria-label={same ? `‘${s.title}’ 그래도 추가` : `‘${s.title}’ 추가`}
                   className={cn("press-squash inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium", same ? "border border-white/[0.15] text-white/75 hover:bg-white/10" : "bg-orange-500 text-[#fff] hover:bg-orange-600")}
                 >
                   <Plus size={13} aria-hidden />
-                  {same ? "그래도 추가" : "추가"}
+                  {choosing !== undefined ? "이 날짜로 추가" : same ? "그래도 추가" : needsDate(s) ? "날짜 정해 추가" : "추가"}
                 </button>
               </li>
             );

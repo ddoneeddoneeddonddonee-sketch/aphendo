@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod projects;
-pub use projects::{CheckItem, CheckPatch, Note, Project, Refused, SourceDoc, Stage};
+pub use projects::{CheckItem, CheckPatch, Note, Outcome, Project, Refused, SourceDoc, Stage};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -554,10 +554,14 @@ impl Store {
         })
     }
 
-    /// Returns false when no todo has this id.
-    pub fn update_todo(&self, id: &str, p: TodoPatch) -> std::io::Result<bool> {
+    /// A todo of a project keeps a date inside the project's period, so a patch that clears it or moves it
+    /// outside is refused whole.
+    pub fn update_todo(&self, id: &str, p: TodoPatch) -> Outcome<()> {
         self.mutate(|d| {
-            let Some(i) = d.todos.iter().position(|t| t.id == id) else { return false };
+            let Some(i) = d.todos.iter().position(|t| t.id == id) else { return Err(Refused::Missing("없는 할일")) };
+            if let Some(due) = p.due {
+                projects::check_patched_due(d, id, due)?;
+            }
             let now = Utc::now();
             let t = &mut d.todos[i];
             let mut edits = Vec::new();
@@ -608,7 +612,7 @@ impl Store {
             if p.done == Some(true) {
                 check_off(d, i, Utc::now());
             }
-            true
+            Ok(())
         })
     }
 
@@ -760,7 +764,7 @@ mod tests {
         assert!(s.add_todo(item("  "), 0, None, None).unwrap().is_none());
         let t = added(s.add_todo(ExtractedTodo { title: " 주간 보고 ".into(), sender: Some("팀장".into()), ..Default::default() }, 2, None, None).unwrap());
         assert_eq!((t.title.as_str(), t.capture_id.as_str(), t.priority), ("주간 보고", "", 2));
-        s.update_todo(&t.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap();
+        s.update_todo(&t.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap().unwrap();
         assert!(s.snapshot().todos.iter().any(|x| x.id == t.id && x.done), "completing keeps the record");
     }
 
@@ -770,19 +774,19 @@ mod tests {
         let due = NaiveDate::from_ymd_opt(2026, 1, 31);
         let t = added(s.add_todo(ExtractedTodo { title: "월간 보고".into(), due, ..Default::default() }, 1, Some(Repeat::Monthly), None).unwrap());
         let done = || TodoPatch { done: Some(true), ..Default::default() };
-        s.update_todo(&t.id, done()).unwrap();
-        s.update_todo(&t.id, TodoPatch { done: Some(false), ..Default::default() }).unwrap();
-        s.update_todo(&t.id, done()).unwrap();
+        s.update_todo(&t.id, done()).unwrap().unwrap();
+        s.update_todo(&t.id, TodoPatch { done: Some(false), ..Default::default() }).unwrap().unwrap();
+        s.update_todo(&t.id, done()).unwrap().unwrap();
         let open: Vec<_> = s.snapshot().todos.into_iter().filter(|x| !x.done && x.id != t.id).collect();
         assert_eq!(open.len(), 1, "re-checking does not stack copies");
         assert_eq!((open[0].due, open[0].priority, open[0].repeat), (NaiveDate::from_ymd_opt(2026, 2, 28), 1, Some(Repeat::Monthly)));
 
         let w = added(s.add_todo(ExtractedTodo { title: "주간업무보고".into(), due: NaiveDate::from_ymd_opt(2026, 10, 30), ..Default::default() }, 0, Some(Repeat::Weekly), None).unwrap());
-        s.update_todo(&w.id, done()).unwrap();
+        s.update_todo(&w.id, done()).unwrap().unwrap();
         assert!(s.snapshot().todos.iter().any(|x| !x.done && x.due == NaiveDate::from_ymd_opt(2026, 11, 6)));
         let off: TodoPatch = serde_json::from_str(r#"{"repeat":null}"#).unwrap();
-        s.update_todo(&open[0].id, off).unwrap();
-        s.update_todo(&open[0].id, done()).unwrap();
+        s.update_todo(&open[0].id, off).unwrap().unwrap();
+        s.update_todo(&open[0].id, done()).unwrap().unwrap();
         assert!(!s.snapshot().todos.iter().any(|x| !x.done && x.title == "월간 보고"), "repeat off stops the chain");
     }
 
@@ -817,7 +821,7 @@ mod tests {
         let notice = |title: &str, d| ExtractedTodo { title: title.into(), due: d, detail: Some("본관 3층 총무팀에 서면 제출".into()), ..Default::default() };
         s.complete(&a.id, vec![notice("연말정산 서류 제출", due(11, 6))]).unwrap();
         let first = s.snapshot().todos[0].clone();
-        s.update_todo(&first.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap();
+        s.update_todo(&first.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap().unwrap();
 
         let b = s.create_capture(new_id(), "b.png".into()).unwrap();
         let again = vec![notice("연말정산 서류 제출", due(11, 6)), notice("연말정산 관련 서류 제출", due(11, 6)), item("체육대회 참가 신청")];
@@ -956,11 +960,11 @@ mod tests {
         assert!(todo_of(&s, &t.id).history.is_empty() && todo_of(&s, &t.id).updated_at.is_none(), "creating is not an edit");
 
         let same: TodoPatch = serde_json::from_str(r#"{"title":" 보고서 ","priority":1,"due":"2026-11-05","detail":null,"repeat":null}"#).unwrap();
-        s.update_todo(&t.id, same).unwrap();
+        s.update_todo(&t.id, same).unwrap().unwrap();
         assert!(todo_of(&s, &t.id).history.is_empty(), "same values change nothing");
 
         let edit: TodoPatch = serde_json::from_str(r#"{"title":"주간 보고서","due":"2026-11-12","priority":3,"detail":"3층"}"#).unwrap();
-        s.update_todo(&t.id, edit).unwrap();
+        s.update_todo(&t.id, edit).unwrap().unwrap();
         let got = todo_of(&s, &t.id);
         assert_eq!(
             kinds(&got),
@@ -968,7 +972,7 @@ mod tests {
         );
         assert_eq!(got.updated_at, Some(got.history[0].at));
 
-        s.update_todo(&t.id, serde_json::from_str(r#"{"due":null}"#).unwrap()).unwrap();
+        s.update_todo(&t.id, serde_json::from_str(r#"{"due":null}"#).unwrap()).unwrap().unwrap();
         assert_eq!(kinds(&todo_of(&s, &t.id)).last(), Some(&edited("due", Some("2026-11-12"), None)));
     }
 
@@ -976,7 +980,7 @@ mod tests {
     fn starting_pausing_finishing_and_reopening_are_logged_in_order() {
         let s = Store::open(&tmp()).unwrap();
         let t = added(s.add_todo(item("보고서"), 0, None, None).unwrap());
-        let patch = |json: &str| s.update_todo(&t.id, serde_json::from_str(json).unwrap()).unwrap();
+        let patch = |json: &str| s.update_todo(&t.id, serde_json::from_str(json).unwrap()).unwrap().unwrap();
         patch(r#"{"in_progress":true}"#);
         patch(r#"{"in_progress":true}"#);
         let started = todo_of(&s, &t.id);
@@ -1000,8 +1004,8 @@ mod tests {
     fn the_next_round_of_a_repeating_todo_starts_with_a_clean_history() {
         let s = Store::open(&tmp()).unwrap();
         let t = added(s.add_todo(ExtractedTodo { title: "주간 보고".into(), due: due(11, 6), ..Default::default() }, 0, Some(Repeat::Weekly), None).unwrap());
-        s.update_todo(&t.id, serde_json::from_str(r#"{"in_progress":true}"#).unwrap()).unwrap();
-        s.update_todo(&t.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap();
+        s.update_todo(&t.id, serde_json::from_str(r#"{"in_progress":true}"#).unwrap()).unwrap().unwrap();
+        s.update_todo(&t.id, TodoPatch { done: Some(true), ..Default::default() }).unwrap().unwrap();
         let next = s.snapshot().todos.into_iter().find(|x| x.id != t.id).unwrap();
         assert!(next.history.is_empty() && next.started_at.is_none() && next.updated_at.is_none());
     }
@@ -1056,9 +1060,9 @@ mod tests {
             let item = ExtractedTodo { title: "회의".into(), due, sender: Some(" 총무팀 ".into()), method: Some("".into()), detail: Some("3층".into()), ..Default::default() };
             s.complete(&done.id, vec![item]).unwrap();
             let tid = s.snapshot().todos[0].id.clone();
-            s.update_todo(&tid, TodoPatch { done: Some(true), ..Default::default() }).unwrap();
+            s.update_todo(&tid, TodoPatch { done: Some(true), ..Default::default() }).unwrap().unwrap();
             let edit: TodoPatch = serde_json::from_str(r#"{"priority":2,"title":"회의 참석","due":null,"contact":"내선 1","detail":" "}"#).unwrap();
-            s.update_todo(&tid, edit).unwrap();
+            s.update_todo(&tid, edit).unwrap().unwrap();
             (a.id, b.id, tid)
         };
         let s = Store::open(&dir).unwrap();
@@ -1070,9 +1074,9 @@ mod tests {
         let t = d.todos.iter().find(|t| t.id == tid).unwrap();
         assert!(t.done, "priority-only patch keeps done");
         let at = t.done_at.expect("checking off stamps done_at");
-        s.update_todo(&tid, TodoPatch { done: Some(true), ..Default::default() }).unwrap();
+        s.update_todo(&tid, TodoPatch { done: Some(true), ..Default::default() }).unwrap().unwrap();
         assert_eq!(s.snapshot().todos.iter().find(|t| t.id == tid).unwrap().done_at, Some(at), "re-sending done keeps the first stamp");
-        s.update_todo(&tid, TodoPatch { done: Some(false), ..Default::default() }).unwrap();
+        s.update_todo(&tid, TodoPatch { done: Some(false), ..Default::default() }).unwrap().unwrap();
         assert_eq!(s.snapshot().todos.iter().find(|t| t.id == tid).unwrap().done_at, None, "reopening clears it");
         assert_eq!(t.priority, 2);
         assert_eq!(t.sender.as_deref(), Some("총무팀"));

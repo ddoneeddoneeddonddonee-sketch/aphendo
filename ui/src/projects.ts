@@ -7,7 +7,24 @@ export type Note = { id: string; at: string; text: string; edited_at?: string | 
 export type Stage = { id: string; name: string; todo_ids: string[] };
 /** The document a project was drafted from; `stored_as` is relative to the data dir. */
 export type SourceDoc = { filename: string; stored_as: string; added_at: string };
-export type Project = { id: string; name: string; created_at: string; stages: Stage[]; notes?: Note[]; source?: SourceDoc };
+/** `start`/`end` (YYYY-MM-DD): absent on a project saved before periods existed, until the user sets them. */
+export type Project = { id: string; name: string; created_at: string; start?: string | null; end?: string | null; stages: Stage[]; notes?: Note[]; source?: SourceDoc };
+
+/** The days a project's tasks may fall on, both ends included. YYYY-MM-DD strings compare as dates. */
+export type Period = { start: string; end: string };
+
+export const periodOf = (p: Pick<Project, "start" | "end"> | null | undefined): Period | null => (p?.start && p.end && p.start <= p.end ? { start: p.start, end: p.end } : null);
+
+export const inPeriod = (period: Period, due: string) => due >= period.start && due <= period.end;
+
+export const clampTo = (period: Period, due: string) => (due < period.start ? period.start : due > period.end ? period.end : due);
+
+/** Where a task added to `stage` starts: the due of the stage's last dated task, or else the period's start. */
+export function defaultDue(period: Period, stage: Stage, byId: Map<string, { due: string | null }>): string {
+  const dues = stage.todo_ids.flatMap((id) => byId.get(id)?.due ?? []);
+  const last = dues[dues.length - 1];
+  return last && inPeriod(period, last) ? last : period.start;
+}
 
 type Task = { id: string; done: boolean };
 

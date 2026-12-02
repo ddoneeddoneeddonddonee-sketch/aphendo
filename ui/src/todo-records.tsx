@@ -209,6 +209,10 @@ export function ProjectLine({ todo, projects, onChanged, onError }: Props & { pr
   // The todo's saved title, never the memo or the capture's reading.
   const [name, setName] = useState(todo.title);
   const [stages, setStages] = useState("진행");
+  // The task keeps its date, so the new project's period must hold it: it starts as that one day and can be widened.
+  const [start, setStart] = useState(todo.due ?? "");
+  const [end, setEnd] = useState(todo.due ?? "");
+  const ranged = !!start && !!end && start <= end && !!todo.due && todo.due >= start && todo.due <= end;
   const chosen = projects.find((p) => p.id === pick.project);
   const stageId = chosen?.stages.some((s) => s.id === pick.stage) ? pick.stage : chosen?.stages[0]?.id;
   const link = async () => {
@@ -217,7 +221,7 @@ export function ProjectLine({ todo, projects, onChanged, onError }: Props & { pr
     if (await attempt(() => placeTodo(chosen.id, todo.id, stageId, end), onChanged, onError)) setMode(null);
   };
   const create = async () => {
-    if (await attempt(() => send("/api/projects", "POST", { name, stages: stageLines(stages), todo_id: todo.id }), onChanged, onError)) setMode(null);
+    if (await attempt(() => send("/api/projects", "POST", { name, start, end, stages: stageLines(stages), todo_id: todo.id }), onChanged, onError)) setMode(null);
   };
   return (
     <div className="text-xs text-white/50">
@@ -275,8 +279,19 @@ export function ProjectLine({ todo, projects, onChanged, onError }: Props & { pr
             큰 단계 (한 줄에 하나) · 이 업무는 첫 단계의 첫 업무가 됩니다
             <textarea rows={3} className={cn(input, "mt-1 resize-y")} value={stages} onChange={(e) => setStages(e.target.value)} />
           </label>
-          <div className="flex justify-end">
-            <button type="button" className={quiet} disabled={!name.trim() || !stageLines(stages).length} onClick={create}>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1">
+              시작일
+              <input type="date" required className={cn(input, "w-36")} value={start} max={end || undefined} onChange={(e) => setStart(e.target.value)} />
+            </label>
+            <label className="flex items-center gap-1">
+              종료일
+              <input type="date" required className={cn(input, "w-36")} value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} />
+            </label>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            {!todo.due ? <span className="mr-auto text-red-300 light:text-red-700">프로젝트 업무는 날짜가 있어야 합니다. 먼저 이 업무의 마감일을 정하세요.</span> : !ranged && <span className="mr-auto text-red-300 light:text-red-700">기간은 이 업무의 마감일({todo.due})을 포함해야 합니다.</span>}
+            <button type="button" className={quiet} disabled={!name.trim() || !stageLines(stages).length || !ranged} onClick={create}>
               만들기
             </button>
           </div>
