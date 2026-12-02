@@ -51,6 +51,7 @@ function render() {
     const el = document.createElement("div");
     el.className = "pet";
     el.dataset.c = c;
+    el.title = c === "sophie" ? "쏘피와 대화하기 · 드래그하여 이동" : "Aphendo 열기 · 드래그하여 이동";
     el.style.setProperty("--i", String(i));
     el.innerHTML = `<div class="squash">${blob(c, settings.looks[c])}</div>`;
     row.append(el);
@@ -352,7 +353,7 @@ row.addEventListener("pointermove", (e) => {
 const release = (e: PointerEvent) => {
   if (!press) return;
   press.el.classList.remove("pressed");
-  if (e.type === "pointerup") void tauri.core.invoke("show_main");
+  if (e.type === "pointerup") void tauri.core.invoke(press.el.dataset.c === "sophie" ? "open_sophie" : "show_main").catch(() => {});
   press = null;
 };
 row.addEventListener("pointerup", release);

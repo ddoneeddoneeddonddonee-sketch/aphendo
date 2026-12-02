@@ -1,5 +1,6 @@
 pub mod doc_text;
 pub mod fixture;
+mod assistant_api;
 mod project_api;
 pub mod remote;
 pub mod store;
@@ -77,6 +78,7 @@ pub fn router(dir: PathBuf) -> std::io::Result<Router> {
         .route("/api/reports/sources", post(report_sources))
         .route("/api/reports/draft", post(draft_report))
         .merge(project_api::routes())
+        .merge(assistant_api::routes())
         .layer(DefaultBodyLimit::max(30 * 1024 * 1024))
         .layer(cors)
         .with_state(app))
@@ -408,8 +410,13 @@ pub(crate) mod tests {
     #[derive(Clone)]
     struct Stub;
 
+    pub(crate) static SOPHIE_REPLY_STARTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    pub(crate) static SOPHIE_REPLY_CONTINUE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
     #[derive(serde::Deserialize, schemars::JsonSchema)]
     struct StubArgs {
+        #[serde(default)]
+        message: String,
         #[serde(default)]
         title: String,
         #[serde(default)]
@@ -432,7 +439,14 @@ pub(crate) mod tests {
         #[rmcp::tool(description = "chat")]
         async fn character_chat(&self, rmcp::handler::server::wrapper::Parameters(a): rmcp::handler::server::wrapper::Parameters<StubArgs>) -> Result<rmcp::model::CallToolResult, String> {
             let ids: Vec<_> = a.context.iter().map(|c| c["id"].as_str().unwrap_or_default().to_string()).collect();
-            Ok(rmcp::model::CallToolResult::structured(serde_json::json!({ "reply": ids.join(",") })))
+            if a.message.contains("응답대기테스트") {
+                SOPHIE_REPLY_STARTED.notify_one();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), SOPHIE_REPLY_CONTINUE.notified()).await;
+            }
+            let reply = if a.message.starts_with("당신은 Aphendo의 업무 비서 쏘피입니다.") {
+                serde_json::json!({ "reply": ids.join(","), "suggestions": [{ "title": "심사지 작성", "detail": "사용자 확인 전 초안", "due": "2026-12-04" }] }).to_string()
+            } else { ids.join(",") };
+            Ok(rmcp::model::CallToolResult::structured(serde_json::json!({ "reply": reply })))
         }
 
         /// Names the project after the text's first line and how many characters arrived.
