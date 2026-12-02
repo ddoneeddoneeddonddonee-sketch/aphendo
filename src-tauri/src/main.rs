@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -14,6 +17,23 @@ use tauri_plugin_updater::UpdaterExt;
 struct Snip {
     busy: AtomicBool,
     frames: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+/// Keep the latest requested task IDs until the main webview is ready to receive them.
+#[derive(Default)]
+struct PendingPetTodos {
+    todo_ids: Mutex<Option<Vec<String>>>,
+}
+
+fn validated_pet_todo_ids(todo_ids: Vec<String>) -> Result<Vec<String>, String> {
+    if todo_ids.is_empty() || todo_ids.iter().any(|id| id.trim().is_empty()) {
+        return Err("열 업무가 없습니다".into());
+    }
+    let mut seen = HashSet::new();
+    Ok(todo_ids
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .collect())
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -158,6 +178,24 @@ fn show_main(app: AppHandle) -> Result<(), String> {
     main.set_focus().map_err(err)
 }
 
+#[tauri::command]
+fn open_pet_todos(
+    app: AppHandle,
+    pending: State<PendingPetTodos>,
+    todo_ids: Vec<String>,
+) -> Result<(), String> {
+    let ids = validated_pet_todo_ids(todo_ids)?;
+    *pending.todo_ids.lock().map_err(err)? = Some(ids);
+    show_main(app.clone())?;
+    // This is only a wakeup: IDs remain available even if the main listener has not mounted yet.
+    app.emit_to("main", "pet-navigation", ()).map_err(err)
+}
+
+#[tauri::command]
+fn take_pet_todos(pending: State<PendingPetTodos>) -> Result<Option<Vec<String>>, String> {
+    Ok(pending.todo_ids.lock().map_err(err)?.take())
+}
+
 const PET_SIZE: (f64, f64) = (240.0, 200.0);
 
 /// Idempotent. The pet sits at the bottom-right of the primary monitor's work area, clear of the taskbar and dock.
@@ -235,6 +273,7 @@ fn set_taskbar_icon(window: &tauri::WebviewWindow) -> Result<(), Box<dyn std::er
 fn main() {
     tauri::Builder::default()
         .manage(Snip::default())
+        .manage(PendingPetTodos::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_shortcuts(["alt+shift+s"])
@@ -252,7 +291,17 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![start_snip, frozen_image, finish_snip, check_update, install_update, set_pet, show_main])
+        .invoke_handler(tauri::generate_handler![
+            start_snip,
+            frozen_image,
+            finish_snip,
+            check_update,
+            install_update,
+            set_pet,
+            show_main,
+            open_pet_todos,
+            take_pet_todos
+        ])
         // Closing the main window quits the app, pet included; there is no tray to bring a hidden window back.
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
@@ -276,4 +325,32 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("failed to run tauri app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validated_pet_todo_ids;
+
+    #[test]
+    fn pet_navigation_preserves_id_order_and_removes_duplicates() {
+        let ids = vec!["task-b", "task-a", "task-b"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            validated_pet_todo_ids(ids).unwrap(),
+            vec!["task-b", "task-a"]
+        );
+    }
+
+    #[test]
+    fn pet_navigation_rejects_missing_targets() {
+        for ids in [
+            vec![],
+            vec![String::new()],
+            vec!["task-a".into(), " \t".into()],
+        ] {
+            assert!(validated_pet_todo_ids(ids).is_err());
+        }
+    }
 }
