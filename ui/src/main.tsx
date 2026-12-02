@@ -9,6 +9,7 @@ import { BrandMark } from "./brand-mark";
 import { ChatPanel } from "./chat-panel";
 import { readPet, writePet } from "./pet-settings";
 import { usePet } from "./use-pet";
+import { resolvePetTodos } from "./pet-navigation";
 import { configured, fetchConfig, Settings, type ConfigView } from "./settings";
 import { MiniCalendar, MonthGrid, WeekBoard, workWeek } from "./calendar";
 import { DuplicateReview, type Pending } from "./duplicates";
@@ -32,6 +33,7 @@ declare global {
     __TAURI__?: {
       core: { invoke(cmd: string, args?: object): Promise<unknown> };
       app: { getVersion(): Promise<string> };
+      event: { listen(event: string, handler: () => void): Promise<() => void> };
       window: {
         getCurrentWindow(): TauriWindow;
         LogicalSize: new (w: number, h: number) => unknown;
@@ -662,6 +664,7 @@ function SideOverlay({ onClose, children }: { onClose: () => void; children: Rea
 
 function App() {
   const [state, setState] = useState<State>({ captures: [], todos: [] });
+  const stateEpoch = useRef(0);
   const [msg, setMsgState] = useState("");
   setMsg = setMsgState;
   const errorToast = msg && (
@@ -797,6 +800,55 @@ function App() {
   }, []);
   const { extras } = usePet();
   const [chatOpen, setChatOpen] = useState(false);
+  const [petRequest, setPetRequest] = useState<{ ids: string[]; serial: number } | null>(null);
+  const petSerial = useRef(0);
+  const [petChoices, setPetChoices] = useState<string[] | null>(null);
+  const [petLoading, setPetLoading] = useState(false);
+  const [petError, setPetError] = useState("");
+  const requestPetTodos = (ids: string[]) => {
+    setPetError("");
+    setPetRequest({ ids, serial: ++petSerial.current });
+  };
+  useEffect(() => {
+    if (!tauri) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let draining = false;
+    let again = false;
+    const take = async () => {
+      if (disposed) return;
+      if (draining) {
+        again = true;
+        return;
+      }
+      draining = true;
+      do {
+        again = false;
+        try {
+          const ids = await tauri.core.invoke("take_pet_todos");
+          // A drained request must not be dropped if StrictMode cleans up this listener meanwhile.
+          if (Array.isArray(ids) && ids.length && ids.every((id) => typeof id === "string")) requestPetTodos(ids);
+        } catch {
+          if (!disposed) setMsgState("캐릭터가 알려준 업무를 연결하지 못했습니다. 말풍선을 다시 눌러 주세요.");
+        }
+      } while (again && !disposed);
+      draining = false;
+    };
+    // Listen first, then drain: this also recovers clicks received before the main UI was ready.
+    tauri.event.listen("pet-navigation", take).then((stop) => {
+      if (disposed) stop();
+      else {
+        unlisten = stop;
+        void take();
+      }
+    }).catch(() => {
+      if (!disposed) setMsgState("캐릭터 업무 알림을 연결하지 못했습니다. 앱을 다시 열어 주세요.");
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
   const [lastOpenedId, setLastOpenedId] = useState<string>();
   useEffect(() => {
     if (editing) setLastOpenedId(editing);
@@ -837,11 +889,18 @@ function App() {
 
   useEffect(() => {
     let last = "";
+    let lastEpoch = stateEpoch.current;
     refresh = async () => {
+      const epoch = stateEpoch.current;
       try {
         const r = await fetch(`${API}/api/state`);
         const text = await r.text();
-        if (text !== last) setState(JSON.parse((last = text)));
+        // A fresh notification lookup takes precedence over an older polling response.
+        if (epoch !== stateEpoch.current) return;
+        if (text !== last || epoch !== lastEpoch) {
+          setState(JSON.parse((last = text)));
+          lastEpoch = epoch;
+        }
       } catch {
         setMsgState("로컬 서버에 연결할 수 없습니다.");
       }
@@ -888,6 +947,49 @@ function App() {
 
   const pending = state.pending ?? [];
   const busy = !!(doc || editing || adding || finishing || settingsOpen || staged || dayOpen || capturesOpen || viewing || enlarged || drawer || sideOpen || trashOpen);
+  const petBlocked = busy || reviewOpen || chatOpen;
+  const petBlockedRef = useRef(petBlocked);
+  petBlockedRef.current = petBlocked;
+  useEffect(() => {
+    if (!petRequest) return;
+    // Compact mode hides drawers/settings. Restore them before checking whether navigation can proceed,
+    // but never remount a detail/upload/finish popup that may contain an unfinished edit.
+    if (compact && !(editing || staged || finishing || enlarged)) {
+      compactMode(false);
+      return;
+    }
+    if (petBlocked) return;
+    const controller = new AbortController();
+    const current = petRequest.serial;
+    setPetLoading(true);
+    setPetError("");
+    (async () => {
+      try {
+        const response = await fetch(`${API}/api/state`, { signal: controller.signal });
+        if (!response.ok) throw new Error("state unavailable");
+        const latest: State = await response.json();
+        if (controller.signal.aborted || current !== petSerial.current || petBlockedRef.current) return;
+        const resolved = resolvePetTodos(petRequest.ids, latest.todos);
+        stateEpoch.current++;
+        setState(latest);
+        setPetRequest(null);
+        setPetChoices(null);
+        setPeek(null);
+        if (!resolved.todos.length) {
+          setMsgState("이 알림의 업무를 찾을 수 없습니다. 삭제되었거나 더 이상 제공되지 않는 업무입니다.");
+        } else {
+          if (resolved.missing) setMsgState(`알림에 포함된 업무 ${resolved.missing}개를 찾을 수 없어 나머지 업무를 표시합니다.`);
+          if (resolved.todos.length === 1) setEditing(resolved.todos[0].id);
+          else setPetChoices(resolved.todos.map((todo) => todo.id));
+        }
+      } catch {
+        if (!controller.signal.aborted && current === petSerial.current) setPetError("업무 정보를 불러오지 못했습니다. 연결을 확인한 후 다시 시도해 주세요.");
+      } finally {
+        if (!controller.signal.aborted && current === petSerial.current) setPetLoading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [petRequest, petBlocked, compact, editing, staged, finishing, enlarged]);
   // New look-alikes open the check by themselves, unless the user is in the middle of another popup.
   const seenPending = useRef(0);
   useEffect(() => {
@@ -958,6 +1060,33 @@ function App() {
     />
   );
   const enlargedView = big && <ImageViewer c={big} onClose={() => setEnlarged(null)} />;
+  const petNavigation = (
+    <>
+      {petRequest && (
+        <div role="status" className="absolute bottom-3 left-1/2 z-50 flex w-max max-w-[90%] -translate-x-1/2 items-start gap-2 rounded-md border border-orange-500/40 bg-popup px-3 py-2 text-sm shadow-xl">
+          <span className="min-w-0 break-words">{petBlocked ? "캐릭터가 알려준 업무를 열 준비가 되었습니다. 현재 창을 닫으면 이어서 표시합니다." : petError || "캐릭터가 알려준 업무를 불러오는 중…"}</span>
+          {petError && !petBlocked && !petLoading && <button className="shrink-0 underline" onClick={() => requestPetTodos(petRequest.ids)}>다시 시도</button>}
+          <button className="shrink-0 rounded p-0.5 hover:bg-white/10" aria-label="업무 열기 취소" onClick={() => { petSerial.current++; setPetRequest(null); setPetLoading(false); }}><X size={14} /></button>
+        </div>
+      )}
+      {petChoices && (
+        <Modal title="캐릭터가 알려준 업무" onClose={() => setPetChoices(null)}>
+          <p className="px-4 pt-3 text-sm text-white/65">업무를 선택하면 저장된 상세 정보와 근거를 볼 수 있습니다.</p>
+          <ul className="min-h-0 overflow-y-auto p-2">
+            {resolvePetTodos(petChoices, state.todos).todos.map((todo) => (
+              <li key={todo.id}>
+                <button className="w-full rounded-md px-3 py-3 text-left hover:bg-white/[0.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-orange-500" onClick={() => { setPetChoices(null); requestPetTodos([todo.id]); }}>
+                  <span className={cn("block whitespace-normal break-words text-sm", todo.done && "text-white/55 line-through")}>{todo.title}</span>
+                  <span className="mt-1 block text-xs text-white/60">{todo.done ? "완료" : "미완료"} · {todo.due || "마감 없음"}{todo.priority > 0 ? ` · ${"★".repeat(todo.priority)}` : ""}</span>
+                </button>
+              </li>
+            ))}
+            {!resolvePetTodos(petChoices, state.todos).todos.length && <li className="p-3 text-sm text-white/65">현재 표시할 수 있는 업무가 없습니다.</li>}
+          </ul>
+        </Modal>
+      )}
+    </>
+  );
 
   if (compact)
     return (
@@ -969,7 +1098,8 @@ function App() {
         {enlargedView}
         {evidence}
         {undoToast}
-        {errorToast}
+        {petNavigation}
+        {!petRequest && errorToast}
       </div>
     );
 
@@ -1215,7 +1345,8 @@ function App() {
       {trashOpen && <Trash items={trashItems} onRestore={(ids) => changeTrash("restore", ids)} onPurge={(ids) => changeTrash("purge", ids)} onClose={() => setTrashOpen(false)} />}
       {extras.chat && <ChatPanel open={chatOpen} onClose={() => setChatOpen(false)} todos={state.todos} selectedId={lastOpenedId} />}
       {undoToast}
-      {errorToast}
+      {petNavigation}
+      {!petRequest && errorToast}
       {dragging && (
         <div className="pointer-events-none absolute inset-2 z-50 flex items-center justify-center rounded-md border-2 border-dashed border-orange-500/60 bg-orange-500/[0.06] text-sm text-orange-300 light:text-orange-700">
           여기에 놓으면 분석합니다
