@@ -15,7 +15,7 @@ type Win = {
   setIgnoreCursorEvents(ignore: boolean): Promise<void>;
 };
 type Tauri = {
-  core: { invoke(cmd: string): Promise<unknown> };
+  core: { invoke(cmd: string, args?: object): Promise<unknown> };
   window: { getCurrentWindow(): Win; currentMonitor(): Promise<(Rect & { workArea?: Rect }) | null>; PhysicalPosition: new (x: number, y: number) => unknown };
 };
 const tauri = (window as unknown as { __TAURI__: Tauri }).__TAURI__;
@@ -35,7 +35,9 @@ const SHAKE_MS = 480;
 const WALK_PX_PER_S = 55;
 
 const row = document.getElementById("row")!;
-const bubble = document.getElementById("bubble")!;
+const bubble = document.getElementById("bubble")! as HTMLButtonElement;
+const bubbleText = document.getElementById("bubble-text")!;
+const bubbleAction = document.getElementById("bubble-action")!;
 const tail = document.getElementById("tail")!;
 const petEl = (c: Character) => row.querySelector<HTMLElement>(`.pet[data-c="${c}"]`);
 
@@ -148,6 +150,7 @@ async function chooseNext() {
     }
     await measure();
     const [pos, k] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
+    if (speaking || dragging) return;
     const minX = work.x, maxX = work.x + work.w - work.winW;
     const y = work.y + work.h - work.winH;
     const min = 90 * k;
@@ -165,7 +168,7 @@ async function chooseNext() {
 
 function frame(now: number) {
   requestAnimationFrame(frame);
-  if (dragging) return;
+  if (dragging || speaking) return;
   switch (motion.kind) {
     case "idle":
     case "hop":
@@ -197,6 +200,74 @@ function frame(now: number) {
 
 const queue: Reaction[] = [];
 let speaking = false;
+let activeReaction: Reaction | null = null;
+let bubbleTimer: ReturnType<typeof setTimeout> | undefined;
+let bubbleHovered = false;
+let bubbleFocused = false;
+let opening = false;
+let openFailed = false;
+
+function hideBubble() {
+  if (!activeReaction) return;
+  clearTimeout(bubbleTimer);
+  activeReaction = null;
+  bubbleHovered = false;
+  bubbleFocused = false;
+  opening = false;
+  openFailed = false;
+  bubble.disabled = true;
+  bubble.tabIndex = -1;
+  bubble.setAttribute("aria-hidden", "true");
+  bubble.classList.remove("on");
+  tail.classList.remove("on");
+  motion = idleFor(1500);
+  setTimeout(() => {
+    speaking = false;
+    pump();
+  }, 500);
+}
+
+function scheduleBubbleHide() {
+  clearTimeout(bubbleTimer);
+  if (!activeReaction || bubbleHovered || bubbleFocused || opening || openFailed) return;
+  bubbleTimer = setTimeout(hideBubble, Math.min(7000, 2800 + activeReaction.line.length * 70));
+}
+
+// Pause both movement and dismissal while the user is aiming at or reading the button.
+bubble.addEventListener("mouseenter", () => { bubbleHovered = true; scheduleBubbleHide(); });
+bubble.addEventListener("mouseleave", () => { bubbleHovered = false; scheduleBubbleHide(); });
+bubble.addEventListener("focus", () => { bubbleFocused = true; scheduleBubbleHide(); });
+bubble.addEventListener("blur", () => { bubbleFocused = false; scheduleBubbleHide(); });
+addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !activeReaction) return;
+  event.preventDefault();
+  hideBubble();
+});
+bubble.addEventListener("click", async () => {
+  const reaction = activeReaction;
+  if (!reaction?.todoIds.length || opening) return;
+  opening = true;
+  openFailed = false;
+  bubble.dataset.failed = "false";
+  bubble.disabled = true;
+  bubbleAction.textContent = "업무를 여는 중…";
+  scheduleBubbleHide();
+  try {
+    await tauri.core.invoke("open_pet_todos", { todoIds: reaction.todoIds });
+    if (activeReaction === reaction) hideBubble();
+  } catch {
+    if (activeReaction !== reaction) return;
+    opening = false;
+    openFailed = true;
+    bubble.disabled = false;
+    bubble.dataset.failed = "true";
+    bubbleAction.textContent = "열지 못했어요. 눌러서 다시 시도";
+    bubble.title = "업무 열기 재시도 · Esc로 알림 닫기";
+    // Keep this exact target available for retry instead of silently losing the notification.
+    scheduleBubbleHide();
+  }
+});
+
 function pump() {
   if (speaking) return;
   const r = queue.shift();
@@ -207,6 +278,9 @@ function pump() {
     return;
   }
   speaking = true;
+  activeReaction = r;
+  opening = false;
+  openFailed = false;
   row.classList.remove("walking");
   motion = { kind: "react", until: performance.now() + 1200 };
   if (!reduced.matches) {
@@ -214,7 +288,15 @@ function pump() {
     else hop(el, 26, 0);
   }
 
-  bubble.textContent = r.line;
+  bubbleText.textContent = r.line;
+  const openable = r.todoIds.length > 0;
+  bubbleAction.textContent = openable ? (r.todoIds.length === 1 ? "업무 상세 보기 →" : `관련 업무 ${r.todoIds.length}개 보기 →`) : "";
+  bubble.dataset.openable = String(openable);
+  bubble.dataset.failed = "false";
+  bubble.disabled = !openable;
+  bubble.tabIndex = openable ? 0 : -1;
+  bubble.setAttribute("aria-hidden", "false");
+  bubble.title = openable ? `${r.line}\n눌러서 저장된 업무 보기 · Esc로 닫기` : r.line;
   const cx = el.offsetLeft + el.offsetWidth / 2;
   const left = Math.max(8, Math.min(innerWidth - 8 - bubble.offsetWidth, cx - bubble.offsetWidth / 2));
   bubble.style.left = `${left}px`;
@@ -222,15 +304,7 @@ function pump() {
   tail.style.left = `${cx}px`;
   bubble.classList.add("on");
   tail.classList.add("on");
-  const hold = Math.min(7000, 2800 + r.line.length * 70);
-  setTimeout(() => {
-    bubble.classList.remove("on");
-    tail.classList.remove("on");
-    setTimeout(() => {
-      speaking = false;
-      pump();
-    }, 500);
-  }, hold);
+  scheduleBubbleHide();
 }
 
 const seen = new Set<string>();
@@ -298,7 +372,9 @@ setInterval(async () => {
   try {
     const [c, pos, k] = await Promise.all([win.cursorPosition(), win.outerPosition(), win.scaleFactor()]);
     const x = (c.x - pos.x) / k, y = (c.y - pos.y) / k;
-    const over = [...row.querySelectorAll(".pet")].some((el) => {
+    const targets: Element[] = [...row.querySelectorAll(".pet")];
+    if (activeReaction?.todoIds.length && bubble.classList.contains("on")) targets.push(bubble);
+    const over = targets.some((el) => {
       const r = el.getBoundingClientRect();
       return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     });

@@ -20,11 +20,17 @@
       }
       #bubble {
         position: absolute; bottom: 80px; left: 8px; max-width: 200px; padding: 7px 10px; border-radius: 12px;
+        border: 0; appearance: none; font: inherit; text-align: left;
         background: #fff; color: #23202e; box-shadow: 0 2px 10px rgba(0, 0, 0, .28); word-break: keep-all; overflow-wrap: anywhere;
-        display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
         opacity: 0; transform: translateY(8px) scale(.6); transform-origin: var(--tail, 50%) 100%; pointer-events: none;
         transition: opacity 160ms cubic-bezier(.22, 1, .36, 1), transform 200ms cubic-bezier(.22, 1, .36, 1);
       }
+      #bubble-text { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+      #bubble-action { display: block; margin-top: 4px; font-size: 11px; font-weight: 600; color: #5a447c; }
+      #bubble-action:empty { display: none; }
+      #bubble.on[data-openable="true"] { pointer-events: auto; cursor: pointer; }
+      #bubble:focus-visible { outline: 2px solid #7855a4; outline-offset: -3px; }
+      #bubble[data-failed="true"] #bubble-action { color: #a32b36; }
       #bubble.on {
         opacity: 1; transform: none;
         transition: opacity 180ms cubic-bezier(.22, 1, .36, 1) 120ms, transform 320ms cubic-bezier(.34, 1.56, .64, 1) 120ms;
@@ -39,7 +45,7 @@
     </style>
   </head>
   <body>
-    <div id="bubble" role="status"></div>
+    <button id="bubble" type="button" disabled tabindex="-1" aria-hidden="true" aria-live="polite" aria-atomic="true"><span id="bubble-text"></span><span id="bubble-action"></span></button>
     <div id="tail"></div>
     <div id="row"></div>
     <script type="module" src="/src/pet.ts"></script>

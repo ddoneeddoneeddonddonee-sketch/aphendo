@@ -1,7 +1,7 @@
 import type { Character } from "./pet-settings";
 import type { Todo } from "./todo-detail";
 
-export type Reaction = { character: Character; key: string; line: string };
+export type Reaction = { character: Character; key: string; line: string; todoIds: string[] };
 
 const OVERDUE_PER_POLL = 3;
 const BUSY_THRESHOLD = 3;
@@ -41,7 +41,7 @@ export function reactions(prev: Todo[] | null, next: Todo[], today: string, seen
   const doing = open.filter((t) => t.started_at).sort((a, b) => b.started_at!.localeCompare(a.started_at!))[0];
   if (doing) {
     const key = `doing:${doing.id}:${today}`;
-    if (!seen.has(key)) out.push({ character: "eaty", key, line: `지금은 "${doing.title}" 하는 중` });
+    if (!seen.has(key)) out.push({ character: "eaty", key, line: `지금은 "${doing.title}" 하는 중`, todoIds: [doing.id] });
   }
 
   if (prev) {
@@ -49,36 +49,37 @@ export function reactions(prev: Todo[] | null, next: Todo[], today: string, seen
     for (const t of next) {
       if (!t.done || !wasOpen.has(t.id)) continue;
       const upNext = open.filter((o) => o.id !== t.id).sort(byDue)[0];
-      out.push({ character: "eaty", key: `done:${t.id}`, line: upNext ? `좋아, 다음! "${upNext.title}"` : "좋아, 다음!" });
-      out.push({ character: "sophie", key: `cheer:${t.id}`, line: `"${t.title}" 해냈다! 잘했어요!` });
+      out.push({ character: "eaty", key: `done:${t.id}`, line: upNext ? `좋아, 다음! "${upNext.title}"` : "좋아, 다음!", todoIds: upNext ? [upNext.id] : [] });
+      out.push({ character: "sophie", key: `cheer:${t.id}`, line: `"${t.title}" 해냈다! 잘했어요!`, todoIds: [t.id] });
     }
   }
 
   open
     .filter((t) => !t.parent_id && t.due && t.due < today)
     .sort(byDue)
-    .map((t) => ({ character: "norty" as const, key: `overdue:${t.id}:${today}`, line: `"${t.title}" 기한 지났다. 언제 할 거야?` }))
+    .map((t) => ({ character: "norty" as const, key: `overdue:${t.id}:${today}`, line: `"${t.title}" 기한 지났다. 언제 할 거야?`, todoIds: [t.id] }))
     .filter((r) => !seen.has(r.key))
     .slice(0, OVERDUE_PER_POLL)
     .forEach((r) => out.push(r));
 
   for (let i = 0; i <= BUSY_WINDOW_DAYS; i++) {
     const day = addDays(today, i);
-    const n = open.filter((t) => t.due === day).length;
+    const todos = open.filter((t) => t.due === day).sort(byDue);
+    const n = todos.length;
     const key = `busy:${day}:${today}`;
     if (n >= BUSY_THRESHOLD && !seen.has(key)) {
-      out.push({ character: "norty", key, line: `${day.slice(5).replace("-", "/")}에 ${n}개 몰렸다. 업무 집중!` });
+      out.push({ character: "norty", key, line: `${day.slice(5).replace("-", "/")}에 ${n}개 몰렸다. 업무 집중!`, todoIds: todos.map((t) => t.id) });
     }
   }
 
   const undated = open.filter((t) => !t.parent_id && !t.due).sort(byDue);
   const ask = undated.find((t) => !seen.has(`date:${t.id}:${today}`));
-  if (ask) out.push({ character: "weaty", key: `date:${ask.id}:${today}`, line: `"${ask.title}" 마감이 없네요. ${md(lightestDay(open, today))}쯤 어때요?` });
+  if (ask) out.push({ character: "weaty", key: `date:${ask.id}:${today}`, line: `"${ask.title}" 마감이 없네요. ${md(lightestDay(open, today))}쯤 어때요?`, todoIds: [ask.id] });
 
   const weekKey = `week:${today}`;
   if (isMonday(today) && !seen.has(weekKey)) {
-    const n = open.filter((t) => t.due && t.due >= today && t.due <= addDays(today, 6)).length;
-    if (n > 0) out.push({ character: "weaty", key: weekKey, line: `이번 주 마감 ${n}개` });
+    const todos = open.filter((t) => t.due && t.due >= today && t.due <= addDays(today, 6)).sort(byDue);
+    if (todos.length > 0) out.push({ character: "weaty", key: weekKey, line: `이번 주 마감 ${todos.length}개`, todoIds: todos.map((t) => t.id) });
   }
 
   return out;
