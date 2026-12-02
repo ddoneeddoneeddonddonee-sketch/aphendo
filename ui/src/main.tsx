@@ -9,6 +9,7 @@ import { BrandMark } from "./brand-mark";
 import { ChatPanel } from "./chat-panel";
 import { SearchPage } from "./search-page";
 import { SophieAssistant, type SophieSuggestion } from "./sophie-assistant";
+import { minimizeMode } from "./minimize";
 import { readPet, writePet } from "./pet-settings";
 import { usePet } from "./use-pet";
 import { resolvePetTodos } from "./pet-navigation";
@@ -56,6 +57,7 @@ declare global {
 type TauriWindow = {
   close(): Promise<void>;
   minimize(): Promise<void>;
+  hide(): Promise<void>;
   startDragging(): Promise<void>;
   setSize(s: unknown): Promise<void>;
   setMinSize(s: unknown): Promise<void>;
@@ -67,6 +69,10 @@ type TauriWindow = {
 };
 
 const tauri = window.__TAURI__;
+const minimizeMain = () => {
+  const win = tauri?.window.getCurrentWindow();
+  void (minimizeMode(readPet()) === "hide" ? win?.hide() : win?.minimize());
+};
 applyColors(colorsOf(readTheme()));
 
 const TABS = ["todo", "done", "calls"] as const;
@@ -490,7 +496,7 @@ function CompactView({ todos, onExpand }: { todos: Todo[]; onExpand: () => void 
           <Maximize2 size={13} />
         </button>
         {tauri && (
-          <button className="rounded p-1 text-white/50 hover:bg-white/10 hover:text-white" title="최소화" onClick={() => tauri.window.getCurrentWindow().minimize()}>
+          <button className="rounded p-1 text-white/50 hover:bg-white/10 hover:text-white" title="최소화" onClick={minimizeMain}>
             <Minus size={14} />
           </button>
         )}
@@ -1369,7 +1375,7 @@ function App() {
           <Shrink size={17} />
         </button>
         {tauri && (
-          <button className={iconBtn} title="최소화" aria-label="최소화" onClick={() => tauri.window.getCurrentWindow().minimize()}>
+          <button className={iconBtn} title="최소화" aria-label="최소화" onClick={minimizeMain}>
             <Minus size={17} />
           </button>
         )}
