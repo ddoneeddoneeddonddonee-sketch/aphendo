@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, FileText, Plus, Trash2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { API } from "./api";
-import { edit, fromWire, hasDone, problem, taskCount, toWire, type Draft, type DraftSource } from "./draft";
+import { dateProblem, edit, fromWire, hasDone, problem, taskCount, toWire, type Draft, type DraftSource } from "./draft";
 import { useLayer } from "./layer";
 import { send } from "./project-api";
 import type { Project } from "./projects";
@@ -117,6 +117,15 @@ export function ProjectDraftDialog({ file, onClose, onCreated }: { file: File; o
               프로젝트 이름
               <input className={cn(field, "mt-1 text-base font-semibold")} value={draft.name} onChange={(e) => update((d) => edit.name(d, e.target.value))} />
             </label>
+            <fieldset className="rounded-md border border-white/[0.12] p-2.5">
+              <legend className="px-1 text-xs text-white/65">프로젝트 기간 (업무 날짜는 이 안에서만 정할 수 있습니다)</legend>
+              <div className="flex flex-wrap items-center gap-2">
+                <input aria-label="시작일" type="date" required className={cn(field, "w-40", !draft.start && "border-red-400/70")} value={draft.start ?? ""} max={draft.end ?? undefined} onChange={(e) => update((d) => edit.period(d, { start: e.target.value || null }))} />
+                <span aria-hidden className="text-white/50">~</span>
+                <input aria-label="종료일" type="date" required className={cn(field, "w-40", !draft.end && "border-red-400/70")} value={draft.end ?? ""} min={draft.start ?? undefined} onChange={(e) => update((d) => edit.period(d, { end: e.target.value || null }))} />
+              </div>
+              {draft.periodFromTasks && <p className="mt-1.5 text-xs text-white/55">문서에서 기간을 읽지 못한 쪽은 업무 날짜의 가장 이른 날·늦은 날로 채웠습니다. 맞는지 확인하세요.</p>}
+            </fieldset>
             <p className="text-xs text-white/55">AI가 제안한 초안입니다. 고친 뒤 ‘프로젝트 만들기’를 눌러야 저장됩니다. 업무는 할 일 목록·캘린더에 마감일로 보입니다.</p>
             {startedDone && <p className="text-xs text-white/55">마감이 지난 업무는 완료로 표시해 두었습니다. 아니면 체크를 풀어 주세요.</p>}
             <ol className="space-y-2.5">
@@ -136,25 +145,28 @@ export function ProjectDraftDialog({ file, onClose, onCreated }: { file: File; o
                     </button>
                   </div>
                   <ul className="mt-1.5 space-y-1 pl-6">
-                    {s.tasks.map((t, ti) => (
-                      <li key={t.key} data-draft-task data-done={t.done || undefined} className={cn("flex flex-wrap items-center gap-1 sm:flex-nowrap", t.done && "opacity-60")}>
-                        <input type="checkbox" aria-label={`${t.title.trim() || "업무"} 완료`} className="size-4 shrink-0 accent-orange-500" checked={t.done} onChange={(e) => update((d) => edit.task(d, si, ti, { done: e.target.checked }))} />
-                        <input aria-label="업무 내용" className={cn(field, "min-w-0 flex-1 basis-48", t.done && "line-through")} value={t.title} placeholder="업무 내용" title={t.detail ?? undefined} onChange={(e) => update((d) => edit.task(d, si, ti, { title: e.target.value }))} />
-                        <input aria-label="마감일" type="date" className={cn(field, "w-36 shrink-0")} value={t.due ?? ""} onChange={(e) => update((d) => edit.task(d, si, ti, { due: e.target.value || null }))} />
-                        {draft.stages.length > 1 && (
-                          <select aria-label="단계 옮기기" className={cn(field, "w-28 shrink-0")} value={si} onChange={(e) => update((d) => edit.moveTask(d, si, ti, Number(e.target.value)))}>
-                            {draft.stages.map((o, oi) => (
-                              <option key={o.key} value={oi}>
-                                {oi === si ? "단계 이동…" : `→ ${o.name || `${oi + 1}단계`}`}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        <button type="button" className={iconBtn} aria-label="업무 삭제" onClick={() => update((d) => edit.removeTask(d, si, ti))}>
-                          <Trash2 size={14} />
-                        </button>
-                      </li>
-                    ))}
+                    {s.tasks.map((t, ti) => {
+                      const bad = dateProblem(draft, t);
+                      return (
+                        <li key={t.key} data-draft-task data-done={t.done || undefined} data-date-problem={bad ?? undefined} className={cn("flex flex-wrap items-center gap-1 rounded-sm sm:flex-nowrap", t.done && "opacity-60", bad && "bg-red-500/[0.08] ring-1 ring-red-400/50")}>
+                          <input type="checkbox" aria-label={`${t.title.trim() || "업무"} 완료`} className="size-4 shrink-0 accent-orange-500" checked={t.done} onChange={(e) => update((d) => edit.task(d, si, ti, { done: e.target.checked }))} />
+                          <input aria-label="업무 내용" className={cn(field, "min-w-0 flex-1 basis-48", t.done && "line-through")} value={t.title} placeholder="업무 내용" title={t.detail ?? undefined} onChange={(e) => update((d) => edit.task(d, si, ti, { title: e.target.value }))} />
+                          <input aria-label="마감일" type="date" required min={draft.start ?? undefined} max={draft.end ?? undefined} aria-invalid={!!bad} title={bad === "missing" ? "날짜를 정하세요" : bad === "outside" ? "프로젝트 기간 밖입니다" : undefined} className={cn(field, "w-36 shrink-0", bad && "border-red-400/70")} value={t.due ?? ""} onChange={(e) => update((d) => edit.task(d, si, ti, { due: e.target.value || null }))} />
+                          {draft.stages.length > 1 && (
+                            <select aria-label="단계 옮기기" className={cn(field, "w-28 shrink-0")} value={si} onChange={(e) => update((d) => edit.moveTask(d, si, ti, Number(e.target.value)))}>
+                              {draft.stages.map((o, oi) => (
+                                <option key={o.key} value={oi}>
+                                  {oi === si ? "단계 이동…" : `→ ${o.name || `${oi + 1}단계`}`}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <button type="button" className={iconBtn} aria-label="업무 삭제" onClick={() => update((d) => edit.removeTask(d, si, ti))}>
+                            <Trash2 size={14} />
+                          </button>
+                        </li>
+                      );
+                    })}
                     <li>
                       <button type="button" className="inline-flex items-center gap-1 rounded-sm px-1.5 py-1 text-xs text-white/60 hover:bg-white/[0.06] hover:text-white" onClick={() => update((d) => edit.addTask(d, si))}>
                         <Plus size={13} aria-hidden /> 업무 추가

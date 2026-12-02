@@ -7,7 +7,7 @@ import { useLayer } from "./layer";
 import { placeTodo, send } from "./project-api";
 import { DueChip, SuggestPanel } from "./project-suggest";
 import type { Run, Work } from "./project-page";
-import { currentStages, locate, STAGE_LABEL, stageStates, step, summary, tasksOf, type DueSuggestion, type Project, type Stage, type StageState } from "./projects";
+import { currentStages, defaultDue, inPeriod, locate, periodOf, STAGE_LABEL, stageStates, step, summary, tasksOf, type DueSuggestion, type Period, type Project, type Stage, type StageState } from "./projects";
 import type { Todo } from "./todo-detail";
 import { actions, dueDate, evidenceOf, isOverdue } from "./todo-item";
 
@@ -84,7 +84,14 @@ export function ProjectEdit({ project, byId, work, setWork, run }: { project: Pr
     if (over?.stageId !== spot.stageId || over.index !== spot.index) setOver(spot);
   };
 
-  const openDraft = (spot: Spot) => setWork((w) => ({ ...w, draft: { ...spot, text: w.draft?.text ?? "" } }));
+  const period = periodOf(project);
+  const openDraft = (spot: Spot) =>
+    setWork((w) => {
+      const stage = project.stages.find((s) => s.id === spot.stageId);
+      // Moving the box keeps what was typed, and the date if it is still inside the period.
+      const kept = w.draft && period && inPeriod(period, w.draft.due) ? w.draft.due : "";
+      return { ...w, draft: { ...spot, text: w.draft?.text ?? "", due: kept || (period && stage ? defaultDue(period, stage, byId) : "") } };
+    });
 
   return (
     <div ref={root} onDragEnd={() => (setDrag(null), setOver(null))}>
@@ -208,17 +215,20 @@ function DraftInput({ stage, index, project, work, setWork, run }: { stage: Stag
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const text = work.draft?.text ?? "";
+  const due = work.draft?.due ?? "";
+  const period = periodOf(project);
+  const dated = !!period && !!due && inPeriod(period, due);
   useEffect(() => {
     input.current?.focus();
   }, []);
   const add = async () => {
     const title = text.trim();
-    if (!title || busy) return;
+    if (!title || !dated || busy) return;
     setBusy(true);
     let created = "";
     const ok = await run(
       async () => {
-        const r = await send<{ todo: Todo; matches: { todo_id: string }[] }>(`/api/projects/${project.id}/stages/${stage.id}/todos`, "POST", { title, index });
+        const r = await send<{ todo: Todo; matches: { todo_id: string }[] }>(`/api/projects/${project.id}/stages/${stage.id}/todos`, "POST", { title, due, index });
         created = r.todo.id;
         return r.matches.length ? `추가했습니다 · 비슷한 업무가 이미 ${r.matches.length}개 있습니다. 확인해 보세요.` : "추가했습니다";
       },
@@ -226,7 +236,7 @@ function DraftInput({ stage, index, project, work, setWork, run }: { stage: Stag
     );
     setBusy(false);
     // The next one goes right after the one just added, so a run of Enters keeps the typed order.
-    if (ok) setWork((w) => ({ ...w, focus: created, draft: { stageId: stage.id, index: index + 1, text: "" } }));
+    if (ok) setWork((w) => ({ ...w, focus: created, draft: { stageId: stage.id, index: index + 1, text: "", due } }));
     input.current?.focus();
   };
   return (
@@ -261,10 +271,36 @@ function DraftInput({ stage, index, project, work, setWork, run }: { stage: Stag
             }
           }}
         />
-        <button type="button" disabled={!text.trim() || busy} onClick={add} className="press-squash shrink-0 rounded-sm bg-orange-500 px-3 text-sm font-medium text-[#fff] hover:bg-orange-600 disabled:opacity-40">
+        <input
+          type="date"
+          required
+          aria-label="새 업무 마감일"
+          disabled={!period}
+          min={period?.start}
+          max={period?.end}
+          value={due}
+          title={period ? undefined : "프로젝트 기간을 먼저 정하세요"}
+          className={cn(field, "w-40 shrink-0", !dated && "border-red-400/70")}
+          onChange={(e) => {
+            const v = e.target.value;
+            setWork((w) => ({ ...w, draft: w.draft && { ...w.draft, due: v } }));
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              add();
+            }
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              setWork((w) => ({ ...w, draft: null }));
+            }
+          }}
+        />
+        <button type="button" disabled={!text.trim() || !dated || busy} onClick={add} className="press-squash shrink-0 rounded-sm bg-orange-500 px-3 text-sm font-medium text-[#fff] hover:bg-orange-600 disabled:opacity-40">
           추가
         </button>
       </div>
+      {!dated && <p className="mt-1 text-xs text-red-300 light:text-red-700">{period ? `마감일을 ${period.start} ~ ${period.end} 안에서 정하세요` : "프로젝트 기간을 먼저 정하세요"}</p>}
     </li>
   );
 }
@@ -304,6 +340,7 @@ function TaskRow({
   setWork: (f: (w: Work) => Work) => void;
 }) {
   const row = useRef<HTMLLIElement>(null);
+  const period = periodOf(project);
   const checks = t.checklist ?? [];
   const notes = (t.notes ?? []).filter((n) => !n.deleted).length;
   const evidence = evidenceOf(t).length;
@@ -370,11 +407,53 @@ function TaskRow({
         )}
       </button>
       <span className="mt-1 flex shrink-0 flex-col items-end gap-1">
-        <span className={cn("text-xs tabular-nums", isOverdue(t) ? "font-semibold text-red-300 light:text-red-700" : "text-white/60")}>{t.due ? `${format(dueDate(t.due), "M/d")} 마감` : "마감 없음"}</span>
-        {!t.due && !t.done && dueHint && <DueChip todo={t} due={dueHint} setWork={setWork} run={run} />}
+        <DueInput t={t} period={period} run={run} setWork={setWork} />
+        {!t.due && !t.done && dueHint && period && inPeriod(period, dueHint) && <DueChip todo={t} due={dueHint} setWork={setWork} run={run} />}
       </span>
       <TaskMenu t={t} project={project} stage={stage} index={i} onOpen={onOpen} onMove={onMove} run={run} />
     </li>
+  );
+}
+
+/** A task's date: a picker limited to the project's period. It can be changed but not cleared, and an older task
+ *  without a date shows it empty until one is chosen. Saved once the input has rested, since typing a date
+ *  passes through others on the way. */
+function DueInput({ t, period, run, setWork }: { t: Todo; period: Period | null; run: Run; setWork: (f: (w: Work) => Work) => void }) {
+  const [value, setValue] = useState(t.due ?? "");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => setValue(t.due ?? ""), [t.due]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const save = async (due: string) => {
+    const was = t.due;
+    const ok = await run(
+      async () => {
+        await send(`/api/todos/${t.id}`, "PATCH", { due });
+        setWork((w) => ({ ...w, focus: t.id }));
+        return `‘${t.title}’ 마감을 ${format(dueDate(due), "M/d")}로 바꿨습니다`;
+      },
+      was ? () => send(`/api/todos/${t.id}`, "PATCH", { due: was }) : undefined,
+    );
+    if (!ok) setValue(t.due ?? "");
+  };
+  return (
+    <input
+      type="date"
+      required
+      aria-label={`${t.title} 마감일`}
+      disabled={!period}
+      min={period?.start}
+      max={period?.end}
+      value={value}
+      title={period ? "마감일 바꾸기 (프로젝트 기간 안에서만)" : "프로젝트 기간을 먼저 정하세요"}
+      onBlur={() => !value && setValue(t.due ?? "")}
+      onChange={(e) => {
+        const v = e.target.value;
+        setValue(v);
+        clearTimeout(timer.current);
+        if (v && period && v !== t.due && inPeriod(period, v)) timer.current = setTimeout(() => save(v), 500);
+      }}
+      className={cn("w-[8.75rem] rounded-sm border border-transparent bg-transparent px-1 py-0.5 text-xs tabular-nums outline-none hover:border-white/[0.15] focus:border-orange-500/70 disabled:opacity-60", isOverdue(t) ? "font-semibold text-red-300 light:text-red-700" : "text-white/70", !value && "border-red-400/50")}
+    />
   );
 }
 

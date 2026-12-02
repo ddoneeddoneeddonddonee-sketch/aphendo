@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
 import { BrandMark, CompletionCheckbox } from "./brand-mark";
 import type { Change } from "./history";
-import type { CheckItem, Note, Project } from "./projects";
+import { locate, periodOf, type CheckItem, type Note, type Project } from "./projects";
 
 export type Todo = {
   id: string;
@@ -105,6 +105,8 @@ export function TodoDetail({
   calls?: CallNote[];
   projects?: Project[];
 }) {
+  // A project's task keeps a date inside the project's period, so its date picker is limited to it and cannot be cleared.
+  const period = periodOf(locate(projects, todo.id)?.project);
   const [initial] = useState(() => ({ ...todo, due: todo.due ?? "" }));
   const [form, setForm] = useState(initial);
   const [zoom, setZoom] = useState(false);
@@ -227,8 +229,8 @@ export function TodoDetail({
             <label className="block text-xs text-white/50">
               제출기한 (마감일자)
               <div className="flex gap-2">
-                <input type="date" className={input} value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} />
-                {form.due && (
+                <input type="date" className={input} min={period?.start} max={period?.end} value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} />
+                {form.due && !period && (
                   <button type="button" className={cn(btn, "mt-1 shrink-0 border border-white/[0.1] text-xs text-white/60 hover:bg-white/10")} onClick={() => setForm({ ...form, due: "" })}>
                     마감 없음
                   </button>
