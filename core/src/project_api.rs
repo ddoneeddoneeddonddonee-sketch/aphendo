@@ -599,6 +599,8 @@ mod tests {
         assert_eq!((s, msg), (StatusCode::BAD_REQUEST, json!("프로젝트 기간을 먼저 정하세요")));
         let (s, _) = send(&app, "POST", "/api/projects/p1/stages/s1/todos", Some(json!({ "title": "새", "due": "2026-12-11" }))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _) = send(&app, "PATCH", "/api/todos/t1", Some(json!({ "title": "이름만 고침", "due": null }))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "the detail form sends the unchanged empty date along; that is no change");
         let (s, _) = send(&app, "PUT", "/api/projects/p1/place", Some(json!({ "todo_id": "t1", "stage_id": "s2", "index": 0 }))).await;
         assert_eq!(s, StatusCode::NO_CONTENT, "reordering inside the project needs no date");
         assert_eq!(send(&app, "PATCH", "/api/projects/p1", Some(json!({ "start": "2026-11-01", "end": "2026-12-31" }))).await.0, StatusCode::NO_CONTENT);

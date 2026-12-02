@@ -146,11 +146,13 @@ pub(super) fn check_due(d: &Data, pi: usize, due: Option<NaiveDate>) -> Result<(
     Period::of(&d.projects[pi])?.task_due(due).map(|_| ())
 }
 
-/// The project a todo belongs to, when it does: its due may only change to a day inside that project's period.
+/// The project a todo belongs to, when it does: its due may only change to a day inside that project's
+/// period. Saving the date it already has is no change, so an older task outside the period, or without a
+/// date, can still have its other fields edited.
 pub(super) fn check_patched_due(d: &Data, todo_id: &str, due: Option<NaiveDate>) -> Result<(), Refused> {
     match locate(d, todo_id) {
-        Some((pi, ..)) => check_due(d, pi, due),
-        None => Ok(()),
+        Some((pi, ..)) if d.todos.iter().any(|t| t.id == todo_id && t.due != due) => check_due(d, pi, due),
+        _ => Ok(()),
     }
 }
 
@@ -889,6 +891,7 @@ mod tests {
         assert_eq!(patch(r#"{"due":"2026-02-02"}"#), Ok(()));
         assert_eq!(get(&s, &edge.id).due, day(2, 2));
         assert_eq!(patch(r#"{"title":"새 이름"}"#), Ok(()), "a patch without a due is not about the period");
+        assert_eq!(patch(r#"{"title":"또 새 이름","due":"2026-02-02"}"#), Ok(()), "saving the date it already has is no change");
 
         let free = todo(&s, "프로젝트 밖 업무");
         let clear: TodoPatch = serde_json::from_str(r#"{"due":null}"#).unwrap();
