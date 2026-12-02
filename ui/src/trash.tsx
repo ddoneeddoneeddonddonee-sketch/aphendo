@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ArchiveRestore, Search, Trash2, X } from "lucide-react";
 import { useLayer } from "./layer";
-import type { TrashItem } from "./api";
+import type { RestoreResult, TrashItem } from "./api";
 
 type TrashKind = TrashItem["kind"];
 
 const KIND: Record<TrashKind, string> = { todo: "할 일", capture: "캡처 · 근거 자료", call: "통화 메모" };
+/** Names the project tasks that could not go back to their project; silent when every one did. */
+export function outsideProjectNotice(r: RestoreResult) {
+  return r.outside_project.map((t) => `‘${t.title}’은(는) ‘${t.project}’ 프로젝트에 다시 넣을 수 없어(프로젝트·단계가 없거나 날짜가 기간 밖) 프로젝트 밖 할 일로 복구했습니다.`).join(" ");
+}
+
 const button = "inline-flex items-center justify-center gap-1.5 rounded-md border border-white/[0.15] px-3 py-2 text-sm hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40";
 
 function deletedAt(value: string) {
@@ -72,7 +77,7 @@ function PurgeConfirmation({ items, emptying, busy, error, onCancel, onConfirm }
 /** Kept separate from the normal lists so deleted work cannot be completed or scheduled here. */
 export function Trash({ items, onRestore, onPurge, onClose }: {
   items: TrashItem[];
-  onRestore: (ids: string[]) => Promise<void>;
+  onRestore: (ids: string[]) => Promise<RestoreResult>;
   onPurge: (ids: string[]) => Promise<void>;
   onClose: () => void;
 }) {
@@ -112,9 +117,9 @@ export function Trash({ items, onRestore, onPurge, onClose }: {
     if (!targets.length || busy) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await onRestore(targets.map((item) => item.id));
+      const restored = await onRestore(targets.map((item) => item.id));
       setSelected(new Set());
-      setNotice("복구했습니다. 원래 날짜와 완료 상태가 유지됩니다.");
+      setNotice(`복구했습니다. 원래 날짜와 완료 상태가 유지됩니다. ${outsideProjectNotice(restored)}`.trim());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "복구하지 못했습니다. 다시 시도해 주세요.");
     } finally { setBusy(false); }

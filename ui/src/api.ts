@@ -22,5 +22,7 @@ export type TrashHistory = {
 };
 // Bypass images cached indefinitely by versions before permanent deletion existed.
 export const imageUrl = (id: string) => `${API}/api/captures/${id}/image?v=trash-1`;
+/** A project task that came back outside its project, because the project, its stage or its period no longer takes it. */
+export type RestoreResult = { count: number; outside_project: { id: string; title: string; project: string }[] };
 
 export type CallNote = { id: string; who: string; memo: string; created_at: string; /** The todo this memo was linked to. */ todo_id?: string | null };

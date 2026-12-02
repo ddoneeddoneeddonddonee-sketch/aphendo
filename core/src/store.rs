@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod projects;
+use projects::ProjectPlace;
 pub use projects::{CheckItem, CheckPatch, Note, Outcome, Project, Refused, SourceDoc, Stage};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -278,6 +279,23 @@ struct TrashRecord {
     deleted_at: DateTime<Utc>,
     deleted_by: String,
     content: TrashContent,
+    /// Where a project task sat when it was deleted, so restoring can put it back there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<ProjectPlace>,
+}
+
+/// What a restore did: how many came back, and the project tasks that came back outside their project.
+#[derive(Debug, Default, Serialize)]
+pub struct Restored {
+    pub count: usize,
+    pub outside_project: Vec<Unplaced>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Unplaced {
+    pub id: String,
+    pub title: String,
+    pub project: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -312,10 +330,10 @@ fn audit(d: &mut Data, content: &TrashContent, action: &str, at: DateTime<Utc>) 
     d.history.push(HistoryEntry { entity_id: content.id().into(), kind: content.kind(), action: action.into(), at, actor: "local".into() });
 }
 
-fn archive(d: &mut Data, content: TrashContent) {
+fn archive(d: &mut Data, content: TrashContent, place: Option<ProjectPlace>) {
     let at = Utc::now();
     audit(d, &content, "deleted", at);
-    d.trash.push(TrashRecord { deleted_at: at, deleted_by: "local".into(), content });
+    d.trash.push(TrashRecord { deleted_at: at, deleted_by: "local".into(), content, place });
 }
 
 /// A weekly work log: the sentences of its 실시항목 and 예정항목 boxes as the user left them.
@@ -557,18 +575,20 @@ impl Store {
                     d.todos.iter().chain(archived_todos(&d)).chain(d.pending.iter().map(|p| &p.todo)).filter(|t| references(t, &c.id)).count()),
                 TrashContent::Call(c) => (if c.who.is_empty() { "통화 메모".into() } else { format!("{} · 통화 메모", c.who) }, "통화 메모", 0),
             };
+            let location = r.place.as_ref().map_or_else(|| location.to_string(), |p| format!("프로젝트 · {}", p.project()));
             TrashItem { id: r.content.id().into(), kind: r.content.kind(), title, deleted_at: r.deleted_at,
-                deleted_by: r.deleted_by.clone(), original_location: location.into(), related_count }
+                deleted_by: r.deleted_by.clone(), original_location: location, related_count }
         }).collect();
         items.sort_by_key(|r| std::cmp::Reverse(r.deleted_at));
         items
     }
 
-    /// Moves the stored original back; repeated IDs or retries never create copies.
-    pub fn restore_trash(&self, ids: &[String]) -> std::io::Result<usize> {
+    /// Moves the stored original back; repeated IDs or retries never create copies. A project task goes
+    /// back to its stage when the project still takes it, and otherwise comes back outside the project.
+    pub fn restore_trash(&self, ids: &[String]) -> std::io::Result<Restored> {
         let selected: HashSet<_> = ids.iter().map(String::as_str).collect();
         self.mutate(|d| {
-            let mut count = 0;
+            let mut back = Vec::new();
             let mut keep = Vec::new();
             for r in std::mem::take(&mut d.trash) {
                 if !selected.contains(r.content.id()) { keep.push(r); continue; }
@@ -579,15 +599,23 @@ impl Store {
                 };
                 if exists { keep.push(r); continue; }
                 audit(d, &r.content, "restored", Utc::now());
-                match r.content {
-                    TrashContent::Todo(t) => d.todos.push(t),
-                    TrashContent::Capture(c) => d.captures.push(c),
-                    TrashContent::Call(c) => d.calls.push(c),
+                match &r.content {
+                    TrashContent::Todo(t) => d.todos.push(t.clone()),
+                    TrashContent::Capture(c) => d.captures.push(c.clone()),
+                    TrashContent::Call(c) => d.calls.push(c.clone()),
                 }
-                count += 1;
+                back.push(r);
             }
             d.trash = keep;
-            count
+            let mut restored = Restored { count: back.len(), ..Default::default() };
+            // Latest deletion first, so tasks deleted one after another from a stage regain their order.
+            for r in back.iter().rev() {
+                let (TrashContent::Todo(t), Some(place)) = (&r.content, &r.place) else { continue };
+                if let Err(project) = projects::put_back(d, &t.id, place) {
+                    restored.outside_project.push(Unplaced { id: t.id.clone(), title: t.title.clone(), project });
+                }
+            }
+            restored
         })
     }
 
@@ -632,6 +660,10 @@ impl Store {
                 }
             }
             for p in &mut next.pending { p.matches.retain(|m| !removed.contains(&m.todo_id)); }
+            let calls = next.calls.iter_mut().chain(next.trash.iter_mut().filter_map(|r| match &mut r.content { TrashContent::Call(c) => Some(c), _ => None }));
+            for c in calls {
+                if c.todo_id.as_ref().is_some_and(|id| removed.contains(id)) { c.todo_id = None; }
+            }
             self.persist(&next)?;
             *data = next;
             removed.len()
@@ -694,7 +726,7 @@ impl Store {
             let Some(i) = d.captures.iter().position(|c| c.id == capture_id) else { return false };
             if matches!(d.captures[i].status, CaptureStatus::Queued | CaptureStatus::Running) { return false; }
             let capture = d.captures.remove(i);
-            archive(d, TrashContent::Capture(capture));
+            archive(d, TrashContent::Capture(capture), None);
             true
         })
     }
@@ -854,8 +886,8 @@ impl Store {
         self.mutate(|d| {
             let Some(i) = d.todos.iter().position(|t| t.id == id) else { return false };
             let todo = d.todos.remove(i);
-            projects::forget(d, id);
-            archive(d, TrashContent::Todo(todo));
+            let place = projects::take_place(d, id);
+            archive(d, TrashContent::Todo(todo), place);
             true
         })
     }
@@ -909,7 +941,7 @@ impl Store {
         self.mutate(|d| {
             let Some(i) = d.calls.iter().position(|c| c.id == id) else { return false };
             let note = d.calls.remove(i);
-            archive(d, TrashContent::Call(note));
+            archive(d, TrashContent::Call(note), None);
             true
         })
     }
@@ -952,8 +984,8 @@ mod tests {
         assert_eq!(trash.len(), 1);
         assert_eq!(trash[0].title, "원래 업무 제목");
         assert_eq!(trash[0].deleted_by, "local");
-        assert_eq!(s.restore_trash(&[t.id.clone(), t.id.clone()]).unwrap(), 1);
-        assert_eq!(s.restore_trash(&[t.id.clone()]).unwrap(), 0);
+        assert_eq!(s.restore_trash(&[t.id.clone(), t.id.clone()]).unwrap().count, 1);
+        assert_eq!(s.restore_trash(&[t.id.clone()]).unwrap().count, 0);
         let d = s.snapshot();
         let restored = d.todos.iter().find(|o| o.id == t.id).unwrap();
         assert_eq!(serde_json::to_value(restored).unwrap(), serde_json::to_value(original).unwrap());
@@ -987,7 +1019,7 @@ mod tests {
         assert!(s.snapshot().history.is_empty());
         let bytes = std::fs::read_to_string(dir.join("store.json")).unwrap();
         assert!(!bytes.contains("첫째 업무") && !bytes.contains("둘째 약속"));
-        assert_eq!(s.restore_trash(&selection).unwrap(), 0);
+        assert_eq!(s.restore_trash(&selection).unwrap().count, 0);
     }
 
     #[test]
@@ -1001,12 +1033,27 @@ mod tests {
         s.delete_todo(&child).unwrap();
         s.delete_todo(&parent).unwrap();
         assert_eq!(s.purge_trash(&[parent]).unwrap(), 1);
-        assert_eq!(s.restore_trash(&[child.clone()]).unwrap(), 1);
+        assert_eq!(s.restore_trash(&[child.clone()]).unwrap().count, 1);
         let d = s.snapshot();
         assert_eq!(d.todos[0].id, child);
         assert!(d.todos[0].parent_id.is_none(), "a permanently missing parent is safely detached");
         assert_eq!(d.todos[0].capture_id, c.id);
         assert_eq!(d.captures.len(), 1);
+    }
+
+    #[test]
+    fn purging_a_todo_unlinks_the_call_notes_that_pointed_at_it() {
+        let s = Store::open(&tmp()).unwrap();
+        let t = added(s.add_todo(item("견적 회신"), 0, None, None).unwrap());
+        let kept = s.add_call("김 담당자", "견적 문의", Some(t.id.clone())).unwrap().unwrap();
+        let trashed = s.add_call("이 담당자", "단가 확인", Some(t.id.clone())).unwrap().unwrap();
+        s.delete_call(&trashed.id).unwrap();
+        s.delete_todo(&t.id).unwrap();
+        assert_eq!(s.snapshot().calls[0].todo_id.as_deref(), Some(t.id.as_str()), "a trashed todo keeps its calls for restore");
+        s.purge_trash(&[t.id.clone()]).unwrap();
+        assert_eq!(s.snapshot().calls[0].todo_id, None);
+        s.restore_trash(&[trashed.id.clone()]).unwrap();
+        assert!(s.snapshot().calls.iter().all(|c| c.todo_id.is_none()), "{} and {} both unlinked", kept.id, trashed.id);
     }
 
     #[test]

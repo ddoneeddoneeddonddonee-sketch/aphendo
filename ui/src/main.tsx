@@ -3,8 +3,8 @@ import { createRoot } from "react-dom/client";
 import { addMonths, addWeeks, endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
 import { AlertTriangle, BarChart3, Camera, FolderKanban, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, MessageCircle, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, Trash2, X } from "lucide-react";
-import { API, imageUrl, type CallNote, type Capture, type TrashItem, type TrashHistory } from "./api";
-import { Trash } from "./trash";
+import { API, imageUrl, type CallNote, type Capture, type RestoreResult, type TrashItem, type TrashHistory } from "./api";
+import { outsideProjectNotice, Trash } from "./trash";
 import { BrandMark } from "./brand-mark";
 import { ChatPanel } from "./chat-panel";
 import { readPet, writePet } from "./pet-settings";
@@ -700,7 +700,9 @@ function App() {
       setTrashLoading(false);
     }
   };
-  const changeTrash = async (action: "restore" | "purge", ids: string[]) => {
+  async function changeTrash(action: "restore", ids: string[]): Promise<RestoreResult>;
+  async function changeTrash(action: "purge", ids: string[]): Promise<void>;
+  async function changeTrash(action: "restore" | "purge", ids: string[]) {
     const r = await fetch(`${API}/api/trash/${action}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -721,13 +723,17 @@ function App() {
     setTrashItems((old) => old.filter((item) => !ids.includes(item.id)));
     refresh();
     if (trashOpen) await loadTrash().catch(() => setMsgState("처리는 완료했지만 휴지통 목록을 새로 불러오지 못했습니다. 다시 열어 확인해 주세요."));
-  };
+    return r.json();
+  }
   const undoToast = trashed && (
     <div role="status" className="absolute bottom-14 left-1/2 z-50 flex w-max max-w-[94%] -translate-x-1/2 flex-wrap items-center gap-3 rounded-md border border-white/[0.15] bg-popup px-4 py-3 text-sm shadow-xl">
       <span>휴지통으로 이동했습니다.{trashed.ids.length > 1 ? ` (${trashed.ids.length}개)` : ""}</span>
       <button type="button" disabled={undoing} className="font-medium text-orange-400 underline disabled:opacity-50" onClick={async () => {
         setUndoing(true);
-        try { await changeTrash("restore", trashed.ids); }
+        try {
+          const notice = outsideProjectNotice(await changeTrash("restore", trashed.ids));
+          if (notice) setMsgState(notice);
+        }
         catch (e) { setMsgState(`복구하지 못했습니다: ${e}`); }
         finally { setUndoing(false); }
       }}>{undoing ? "복구 중…" : "되돌리기"}</button>

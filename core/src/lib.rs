@@ -112,8 +112,8 @@ struct TrashSelection {
 }
 
 async fn restore_trash(State(app): State<App>, Json(selection): Json<TrashSelection>) -> ApiResult {
-    let count = app.store.restore_trash(&selection.ids).map_err(internal)?;
-    Ok(Json(serde_json::json!({ "count": count })).into_response())
+    let restored = app.store.restore_trash(&selection.ids).map_err(internal)?;
+    Ok(Json(restored).into_response())
 }
 
 async fn purge_trash(State(app): State<App>, Json(selection): Json<TrashSelection>) -> ApiResult {

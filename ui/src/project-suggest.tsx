@@ -56,7 +56,9 @@ export function SuggestPanel({ project, stage, byId, work, setWork, run }: { pro
         return r.matches.length ? `‘${s.title}’을 추가했습니다 · 비슷한 업무가 이미 ${r.matches.length}개 있습니다. 확인해 보세요.` : `‘${s.title}’을 추가했습니다`;
       },
       async () => {
+        // Undoing an add leaves nothing behind, not even a trash entry.
         await send(`/api/todos/${created}`, "DELETE");
+        await send(`/api/trash/purge`, "POST", { ids: [created], confirm: true });
         setWork((w) => {
           const cur = w.suggest[stage.id];
           return cur?.s === "ready" && !cur.tasks.some((t) => t.title === s.title) ? { ...w, suggest: { ...w.suggest, [stage.id]: { ...cur, tasks: [s, ...cur.tasks] } } } : w;
