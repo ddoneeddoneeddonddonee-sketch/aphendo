@@ -2,11 +2,13 @@ import { StrictMode, useEffect, useMemo, useRef, useState, type MouseEvent, type
 import { createRoot } from "react-dom/client";
 import { addMonths, addWeeks, endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
-import { AlertTriangle, BarChart3, Camera, FolderKanban, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, MessageCircle, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, Trash2, X } from "lucide-react";
+import { AlertTriangle, BarChart3, Camera, FolderKanban, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, MessageCircle, Minus, NotebookPen, PawPrint, Plus, Search, Settings as Gear, Shrink, Trash2, X } from "lucide-react";
 import { API, imageUrl, type CallNote, type Capture, type RestoreResult, type TrashItem, type TrashHistory } from "./api";
 import { outsideProjectNotice, Trash } from "./trash";
 import { BrandMark } from "./brand-mark";
 import { ChatPanel } from "./chat-panel";
+import { SearchPage } from "./search-page";
+import { SophieAssistant, type SophieSuggestion } from "./sophie-assistant";
 import { readPet, writePet } from "./pet-settings";
 import { usePet } from "./use-pet";
 import { resolvePetTodos } from "./pet-navigation";
@@ -26,7 +28,14 @@ import { isDocument } from "./draft";
 import type { Project } from "./projects";
 
 type State = { captures: Capture[]; todos: Todo[]; calls?: CallNote[]; pending?: Pending[]; reports?: Report[]; projects?: Project[]; evidence_captures?: Capture[]; history?: TrashHistory[] };
-type Page = "home" | "projects" | "stats" | "weekly";
+type Page = "home" | "projects" | "stats" | "weekly" | "search";
+
+const isSophieSuggestion = (value: unknown): value is SophieSuggestion => {
+  if (!value || typeof value !== "object") return false;
+  const draft = value as Partial<SophieSuggestion>;
+  return typeof draft.title === "string" && !!draft.title.trim() && typeof draft.detail === "string" && (draft.due === null || (typeof draft.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(draft.due)));
+};
+const sameSophieSuggestion = (a: SophieSuggestion | null, b: SophieSuggestion) => !!a && a.title === b.title && a.detail === b.detail && a.due === b.due;
 
 declare global {
   interface Window {
@@ -779,6 +788,9 @@ function App() {
   const [capturesOpen, setCapturesOpen] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState<Date | null>(null);
+  const [sophieDraft, setSophieDraft] = useState<SophieSuggestion | null>(null);
+  const sophieDraftRef = useRef<SophieSuggestion | null>(null);
+  sophieDraftRef.current = sophieDraft;
   actions.open = setEditing;
   actions.parentOf = (t) => (t.parent_id ? state.todos.find((p) => p.id === t.parent_id) : undefined);
   const [finishing, setFinishing] = useState<Todo | null>(null);
@@ -800,6 +812,20 @@ function App() {
   }, []);
   const { extras } = usePet();
   const [chatOpen, setChatOpen] = useState(false);
+  const [sophieOpen, setSophieOpen] = useState(false);
+  const [sophieExpanded, setSophieExpanded] = useState(false);
+  const [sophieQueue, setSophieQueue] = useState<SophieSuggestion[]>([]);
+  const queueSophieSuggestion = (draft: SophieSuggestion) => {
+    setSophieQueue((queue) => sameSophieSuggestion(sophieDraftRef.current, draft) || queue.some((item) => sameSophieSuggestion(item, draft)) ? queue : [...queue, draft]);
+  };
+  const openSophie = () => {
+    if (tauri) void tauri.core.invoke("open_sophie").catch(() => setMsgState("쏘피 대화창을 열지 못했습니다. 다시 눌러 주세요."));
+    else setSophieOpen(true);
+  };
+  const reviewSophieSuggestion = (draft: SophieSuggestion) => {
+    setSophieOpen(false);
+    queueSophieSuggestion(draft);
+  };
   const [petRequest, setPetRequest] = useState<{ ids: string[]; serial: number } | null>(null);
   const petSerial = useRef(0);
   const [petChoices, setPetChoices] = useState<string[] | null>(null);
@@ -848,6 +874,40 @@ function App() {
       disposed = true;
       unlisten?.();
     };
+  }, []);
+  useEffect(() => {
+    if (!tauri) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let draining = false;
+    let again = false;
+    const take = async () => {
+      if (disposed) return;
+      if (draining) { again = true; return; }
+      draining = true;
+      try {
+        do {
+          again = false;
+          const draft = await tauri.core.invoke("take_sophie_suggestion");
+          // Keep an already drained proposal even if StrictMode replaced this listener.
+          if (isSophieSuggestion(draft)) {
+            queueSophieSuggestion(draft);
+            again = true;
+          }
+        } while (again && !disposed);
+      } catch {
+        if (!disposed) setMsgState("쏘피의 등록안을 받지 못했습니다. 대화창에서 다시 확인해 주세요.");
+      } finally {
+        draining = false;
+      }
+    };
+    tauri.event.listen("sophie-suggestion", take).then((stop) => {
+      if (disposed) stop();
+      else { unlisten = stop; void take(); }
+    }).catch(() => {
+      if (!disposed) setMsgState("쏘피의 등록안 연결을 준비하지 못했습니다. 앱을 다시 열어 주세요.");
+    });
+    return () => { disposed = true; unlisten?.(); };
   }, []);
   const [lastOpenedId, setLastOpenedId] = useState<string>();
   useEffect(() => {
@@ -947,7 +1007,7 @@ function App() {
 
   const pending = state.pending ?? [];
   const busy = !!(doc || editing || adding || finishing || settingsOpen || staged || dayOpen || capturesOpen || viewing || enlarged || drawer || sideOpen || trashOpen);
-  const petBlocked = busy || reviewOpen || chatOpen;
+  const petBlocked = busy || reviewOpen || chatOpen || sophieOpen;
   const petBlockedRef = useRef(petBlocked);
   petBlockedRef.current = petBlocked;
   useEffect(() => {
@@ -990,10 +1050,22 @@ function App() {
     })();
     return () => controller.abort();
   }, [petRequest, petBlocked, compact, editing, staged, finishing, enlarged]);
+  useEffect(() => {
+    if (!sophieQueue.length) return;
+    if (compact && !(editing || staged || finishing || enlarged)) {
+      compactMode(false);
+      return;
+    }
+    if (busy || reviewOpen || chatOpen || sophieOpen || petRequest || petChoices) return;
+    sophieDraftRef.current = sophieQueue[0];
+    setSophieDraft(sophieQueue[0]);
+    setAdding(startOfToday());
+    setSophieQueue((queue) => queue.slice(1));
+  }, [sophieQueue, compact, busy, reviewOpen, chatOpen, sophieOpen, petRequest, petChoices, editing, staged, finishing, enlarged]);
   // New look-alikes open the check by themselves, unless the user is in the middle of another popup.
   const seenPending = useRef(0);
   useEffect(() => {
-    if (pending.length > seenPending.current && !busy) setReviewOpen(true);
+    if (pending.length > seenPending.current && !busy && !sophieOpen && !sophieQueue.length) setReviewOpen(true);
     seenPending.current = pending.length;
   }, [pending.length]);
 
@@ -1069,6 +1141,12 @@ function App() {
           <button className="shrink-0 rounded p-0.5 hover:bg-white/10" aria-label="업무 열기 취소" onClick={() => { petSerial.current++; setPetRequest(null); setPetLoading(false); }}><X size={14} /></button>
         </div>
       )}
+      {!!sophieQueue.length && !petRequest && (
+        <div role="status" className="absolute bottom-3 left-1/2 z-50 flex max-w-[90%] -translate-x-1/2 items-start gap-2 rounded-md border border-orange-500/40 bg-popup px-3 py-2 text-sm shadow-xl">
+          <span>쏘피의 등록안 {sophieQueue.length}개가 기다리고 있습니다. 현재 창을 닫으면 내용을 확인할 수 있습니다.</span>
+          <button type="button" className="shrink-0 underline" onClick={() => setSophieQueue([])}>취소</button>
+        </div>
+      )}
       {petChoices && (
         <Modal title="캐릭터가 알려준 업무" onClose={() => setPetChoices(null)}>
           <p className="px-4 pt-3 text-sm text-white/65">업무를 선택하면 저장된 상세 정보와 근거를 볼 수 있습니다.</p>
@@ -1088,8 +1166,7 @@ function App() {
     </>
   );
 
-  if (compact)
-    return (
+  const compactView = (
       <div className="relative h-full">
         <CompactView todos={open.filter((t) => t.due && t.due <= today).sort(byOrder)} onExpand={() => compactMode(false)} />
         {detail}
@@ -1103,12 +1180,31 @@ function App() {
       </div>
     );
 
+  // The web popup remains mounted across page changes, detail dialogs, and compact mode.
+  const sophiePopup = !tauri && (
+    <div
+      hidden={!sophieOpen}
+      inert={!sophieOpen}
+      className="fixed z-[46] overflow-hidden rounded-xl border border-white/[0.15] bg-popup shadow-2xl"
+      style={sophieExpanded ? { inset: "16px" } : { right: "16px", bottom: "16px", width: "min(480px, calc(100vw - 32px))", height: "min(680px, calc(100dvh - 32px))", resize: "both", minWidth: "min(320px, calc(100vw - 32px))", minHeight: "min(360px, calc(100dvh - 32px))", maxWidth: "calc(100vw - 32px)", maxHeight: "calc(100dvh - 32px)" }}
+    >
+      <SophieAssistant
+        open={sophieOpen}
+        onClose={() => setSophieOpen(false)}
+        onOpenTodo={(id) => { setSophieOpen(false); requestPetTodos([id]); }}
+        onReviewSuggestion={reviewSophieSuggestion}
+        onExpand={() => setSophieExpanded((expanded) => !expanded)}
+      />
+    </div>
+  );
+
   const menu = (rail: boolean) => (
     <nav aria-label="메뉴" className={rail ? "flex w-16 shrink-0 flex-col items-stretch gap-1 border-r border-white/[0.08] bg-side px-1.5 py-2" : "shrink-0 space-y-0.5 border-b border-white/[0.08] p-2"}>
       {(
         [
           ["홈", Home, page === "home", () => setPage("home")],
           ["목록", List, drawer, () => setDrawer(!drawer)],
+          ["검색", Search, page === "search", () => setPage("search")],
           ["프로젝트", FolderKanban, page === "projects", () => setPage("projects")],
           ["통계", BarChart3, page === "stats", () => setPage("stats")],
           ["주간업무", NotebookPen, page === "weekly", () => setPage("weekly")],
@@ -1187,7 +1283,8 @@ function App() {
   );
 
   return (
-    <div className="relative flex h-full flex-col">
+    <>
+    {compact ? compactView : <div className="relative flex h-full flex-col">
       <header onMouseDown={dragWindow} className="flex shrink-0 select-none flex-wrap items-center gap-2 border-b border-white/[0.08] px-3 py-2">
         <button className={cn(iconBtn, page === "home" ? "lg:hidden" : "md:hidden")} title="메뉴·달력·오늘 할 일 열기" aria-label="왼쪽 영역 열기" onClick={() => setSideOpen(true)}>
           <Menu size={18} />
@@ -1229,7 +1326,7 @@ function App() {
         </div>
         </>
         ) : (
-          <h2 className="text-base font-semibold">{{ stats: "통계", weekly: "주간업무", projects: "프로젝트" }[page]}</h2>
+          <h2 className="text-base font-semibold">{{ stats: "통계", weekly: "주간업무", projects: "프로젝트", search: "업무 검색" }[page]}</h2>
         )}
         <span className="flex-1" />
         {tauri && (
@@ -1238,7 +1335,7 @@ function App() {
             캡처
           </button>
         )}
-        <button className={toolBtn} title="캡처 없이 할일 직접 추가" onClick={() => setAdding(selected)}>
+        <button className={toolBtn} title="캡처 없이 할일 직접 추가" onClick={() => { setSophieDraft(null); setAdding(selected); }}>
           <Plus size={15} />
           <span className="max-sm:sr-only">할일</span>
         </button>
@@ -1254,6 +1351,10 @@ function App() {
           </button>
         )}
         <UpdateButton />
+        <button className={cn(toolBtn, sophieOpen && "bg-orange-500/15 text-orange-300 light:text-orange-700")} title="쏘피와 대화" aria-label="쏘피와 대화" onClick={openSophie}>
+          <MessageCircle size={16} />
+          쏘피
+        </button>
         {extras.chat && (
           <button className={cn(iconBtn, "press-squash", chatOpen && "bg-orange-500/15 text-orange-300 light:text-orange-700")} title="캐릭터와 대화" aria-label="캐릭터와 대화" aria-pressed={chatOpen} onClick={() => setChatOpen(!chatOpen)}>
             <MessageCircle size={17} />
@@ -1288,7 +1389,9 @@ function App() {
         <div className="side-panel hidden md:flex">{menu(true)}</div>
         {page === "home" && <aside className="side-panel hidden w-[280px] shrink-0 flex-col border-r border-white/[0.08] lg:flex">{side}</aside>}
         <main className="min-w-0 flex-1 overflow-y-auto">
-          {page === "weekly" ? (
+          {page === "search" ? (
+            <SearchPage onOpen={(id) => requestPetTodos([id])} refreshKey={state} />
+          ) : page === "weekly" ? (
             <WeeklyReport reports={state.reports} />
           ) : page === "projects" ? (
             <ProjectPage projects={state.projects ?? []} todos={state.todos} onChanged={() => refresh()} doc={doc} onDoc={setDoc} />
@@ -1321,6 +1424,7 @@ function App() {
           todos={state.todos.filter((t) => t.due === format(dayOpen, "yyyy-MM-dd")).sort(byOrder)}
           onAdd={() => {
             setDayOpen(null);
+            setSophieDraft(null);
             setAdding(dayOpen);
           }}
           onClose={() => setDayOpen(null)}
@@ -1330,9 +1434,10 @@ function App() {
       {reviewOpen && <DuplicateReview pending={pending} todos={state.todos} captures={evidenceCaptures} onClose={() => setReviewOpen(false)} onChanged={refresh} onOpenCapture={setEnlarged} />}
       {adding && (
         <TodoDetail
-          todo={{ id: "", capture_id: "", title: "", due: format(adding, "yyyy-MM-dd"), sender: null, method: null, contact: null, detail: null, done: false, done_at: null, done_note: null, priority: 0, repeat: null, created_at: "" }}
+          todo={{ id: "", capture_id: "", title: sophieDraft?.title ?? "", due: sophieDraft ? sophieDraft.due : format(adding, "yyyy-MM-dd"), sender: null, method: null, contact: null, detail: sophieDraft?.detail ?? null, done: false, done_at: null, done_note: null, priority: 0, repeat: null, created_at: "" }}
           captureIds={[]}
-          onClose={() => setAdding(null)}
+          onClose={() => { sophieDraftRef.current = null; setAdding(null); setSophieDraft(null); }}
+          draftNotice={sophieDraft ? "쏘피가 제안한 등록안입니다. 제목·마감일·내용을 확인하고 저장하면 할일에 반영됩니다." : undefined}
           onChanged={refresh}
           onReopen={showReopened}
         />
@@ -1352,7 +1457,9 @@ function App() {
           여기에 놓으면 분석합니다
         </div>
       )}
-    </div>
+    </div>}
+    {sophiePopup}
+    </>
   );
 }
 

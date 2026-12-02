@@ -1,0 +1,10 @@
+{
+  "identifier": "sophie",
+  "windows": ["sophie"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-hide",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize"
+  ]
+}

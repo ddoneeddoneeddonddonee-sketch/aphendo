@@ -86,6 +86,7 @@ export function TodoDetail({
   onDraft,
   onOpenCapture,
   parent,
+  draftNotice,
   calls = [],
   projects = [],
   onDeleted,
@@ -104,6 +105,8 @@ export function TodoDetail({
   onOpenCapture?: (id: string) => void;
   /** The todo whose completion added this one, when it still exists. */
   parent?: Todo;
+  /** Explain a proposed new todo before the user approves it with the existing form. */
+  draftNotice?: string;
   calls?: CallNote[];
   projects?: Project[];
   onDeleted?: (id: string) => void;
@@ -115,24 +118,35 @@ export function TodoDetail({
   const [form, setForm] = useState(initial);
   const [zoom, setZoom] = useState(false);
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const sending = useRef(false);
   const splitOn = usePet().extras.split;
-  const guard = useGuardedClose(JSON.stringify(form) !== JSON.stringify(initial), onClose);
+  const closeWhenIdle = () => { if (!sending.current) onClose(); };
+  const guard = useGuardedClose(JSON.stringify(form) !== JSON.stringify(initial), closeWhenIdle);
   const ref = useRef<HTMLFormElement>(null);
   useLayer(guard.request, ref);
   const imageUrlOf = captureIds[0] ? imageUrl(captureIds[0]) : null;
 
   const isNew = !todo.id;
   async function send(init: RequestInit) {
-    const r = await fetch(`${API}/api/todos${isNew ? "" : `/${todo.id}`}`, init).catch(() => null);
-    onChanged();
-    if (r?.ok) {
-      if (init.method === "DELETE") onDeleted?.(todo.id);
-      else if (todo.done && !form.done) onReopen(form.due || null);
-      onClose();
-      return true;
+    if (sending.current) return false;
+    sending.current = true;
+    setSaving(true);
+    try {
+      const r = await fetch(`${API}/api/todos${isNew ? "" : `/${todo.id}`}`, init).catch(() => null);
+      onChanged();
+      if (r?.ok) {
+        if (init.method === "DELETE") onDeleted?.(todo.id);
+        else if (todo.done && !form.done) onReopen(form.due || null);
+        onClose();
+        return true;
+      }
+      setError(r ? await r.text() : "로컬 서버에 연결할 수 없습니다.");
+      return false;
+    } finally {
+      sending.current = false;
+      setSaving(false);
     }
-    setError(r ? await r.text() : "로컬 서버에 연결할 수 없습니다.");
-    return false;
   }
 
   async function save(withDone = !isNew) {
@@ -178,11 +192,12 @@ export function TodoDetail({
       >
         <div className="flex items-center border-b border-white/[0.06] px-4 py-2.5">
           <h2 className="flex-1 text-sm font-semibold">{isNew ? "할일 추가" : imageUrlOf ? "할일 상세 · 캡처와 비교해 고쳐 주세요" : "할일 상세"}</h2>
-          <button type="button" className="rounded p-1 text-white/50 hover:bg-white/10 hover:text-white" title="닫기 (Esc)" aria-label="닫기" onClick={guard.request}>
+          <button type="button" disabled={saving} className="rounded p-1 text-white/50 hover:bg-white/10 hover:text-white disabled:opacity-50" title="닫기 (Esc)" aria-label="닫기" onClick={guard.request}>
             <X size={16} />
           </button>
         </div>
-        {guard.asking && <DiscardBar onKeep={guard.keep} onDiscard={onClose} />}
+        {guard.asking && <DiscardBar onKeep={guard.keep} onDiscard={closeWhenIdle} />}
+        {draftNotice && <p className="border-b border-white/[0.06] px-4 py-3 text-sm leading-relaxed text-white/70">{draftNotice}</p>}
 
         <div className="flex flex-col md:flex-row">
           {imageUrlOf && (
@@ -319,16 +334,16 @@ export function TodoDetail({
 
             <div className="flex gap-2 pt-1">
               {!isNew && (
-                <button type="button" className={cn(btn, "text-red-300 hover:bg-red-500/10 light:text-red-700")} onClick={() => send({ method: "DELETE" })}>
+                <button type="button" disabled={saving} className={cn(btn, "text-red-300 hover:bg-red-500/10 disabled:opacity-50 light:text-red-700")} onClick={() => send({ method: "DELETE" })}>
                   휴지통으로 이동
                 </button>
               )}
               <span className="flex-1" />
-              <button type="button" className={cn(btn, "border border-white/[0.1] text-white/70 hover:bg-white/10")} onClick={guard.request}>
+              <button type="button" disabled={saving} className={cn(btn, "border border-white/[0.1] text-white/70 hover:bg-white/10 disabled:opacity-50")} onClick={guard.request}>
                 취소
               </button>
-              <button type="submit" className={cn(btn, "bg-orange-500 font-medium text-[#fff] hover:bg-orange-600")}>
-                {isNew ? "추가" : "저장"}
+              <button type="submit" disabled={saving} className={cn(btn, "bg-orange-500 font-medium text-[#fff] hover:bg-orange-600 disabled:opacity-50")}>
+                {saving ? "저장 중…" : isNew ? "추가" : "저장"}
               </button>
             </div>
           </div>
