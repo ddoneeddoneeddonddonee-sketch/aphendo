@@ -4,7 +4,7 @@ import { API } from "./api";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
 import { blob } from "./pet-art";
-import { ACCESSORIES, CHARACTERS, DEFAULT_LOOKS, CHARACTER_LABEL, EYES, MOUTHS, readPet, writePet, type Character, type Extras, type Look } from "./pet-settings";
+import { ACCESSORIES, type Accessory, CHARACTERS, DEFAULT_LOOKS, CHARACTER_LABEL, EYES, MOUTHS, readPet, writePet, type Character, type Extras, type Look } from "./pet-settings";
 import { DiscardBar, useGuardedClose } from "./todo-detail";
 import { applyColors, checkContrast, COLOR_LABEL, colorsOf, completionColorsOf, PRESETS, saveTheme, type Colors, type Preset, type ThemeChoice } from "./theme";
 
@@ -211,13 +211,12 @@ const SWATCHES = ["#f4a340", "#e5675f", "#5dbfc9", "#f08bb4", "#8fc46a", "#8f7bd
 const PART_LABEL = {
   eyes: { round: "동그란 눈", sleepy: "졸린 눈", happy: "웃는 눈" },
   mouth: { smile: "미소", flat: "일자", open: "활짝" },
-  accessory: { none: "없음", ribbon: "리본", glasses: "안경", hat: "모자" },
 } as const;
 const PARTS = [
   ["eyes", "눈", EYES],
   ["mouth", "입", MOUTHS],
-  ["accessory", "장식", ACCESSORIES],
 ] as const;
+const ACCESSORY_LABEL: Record<Accessory, string> = { glasses: "안경", hat: "모자", ribbon: "리본" };
 
 /** Applies at once, like the toggles above. The preview bounces on each change so the click feels answered. */
 function PetLooks() {
@@ -271,6 +270,20 @@ function PetLooks() {
               ))}
             </div>
           ))}
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="장식 (여러 개 선택)">
+            <span className="w-8 text-xs text-white/50">장식</span>
+            <button type="button" aria-pressed={!look.accessories.length} className={seg(!look.accessories.length)} onClick={() => change({ accessories: [] })}>
+              없음
+            </button>
+            {ACCESSORIES.map((a) => {
+              const on = look.accessories.includes(a);
+              return (
+                <button key={a} type="button" aria-pressed={on} className={seg(on)} onClick={() => change({ accessories: ACCESSORIES.filter((x) => (x === a ? !on : look.accessories.includes(x))) })}>
+                  {ACCESSORY_LABEL[a]}
+                </button>
+              );
+            })}
+          </div>
           <button type="button" className="rounded-sm px-1 text-xs text-white/50 underline hover:text-white" onClick={() => change(DEFAULT_LOOKS[who])}>
             {CHARACTER_LABEL[who]} 기본 모습으로
           </button>
@@ -322,16 +335,18 @@ export function Settings({
     saveTheme(draft);
     onTheme(draft);
   };
-  const save = () => {
+  // Closes straight away on success; not through `close`, which would put the old theme back.
+  const save = async () => {
     saveThemeOnly();
     // Nothing typed: the token stays as it is, so there is nothing to send.
-    if (!token.trim() && config?.has_token) return setResult({ tone: "ok", text: "저장했습니다" });
-    return run("/api/config", json("PUT", body()), async (r) => {
-      const saved: ConfigView = await r.json();
-      setToken("");
-      onSaved(saved);
-      return { tone: "ok", text: saved.has_token ? "저장했습니다" : "저장했습니다 · 토큰이 아직 없습니다" };
-    });
+    if (!token.trim()) return onClose();
+    setBusy(true);
+    setResult(null);
+    const r = await fetch(`${API}/api/config`, json("PUT", body())).catch(() => null);
+    setBusy(false);
+    if (!r?.ok) return setResult({ tone: "bad", text: r ? await r.text() : "로컬 서버에 연결할 수 없습니다." });
+    onSaved(await r.json());
+    onClose();
   };
 
   const field = "w-full rounded-sm border border-white/[0.1] bg-white/[0.03] px-2 py-1.5 text-sm outline-none focus:border-orange-500/60";
@@ -385,7 +400,7 @@ export function Settings({
             {busy ? "확인 중…" : "연결 확인"}
           </button>
           <button type="submit" className={cn(btn, "bg-orange-500 font-medium text-[#fff] hover:bg-orange-600")} disabled={busy}>
-            저장
+            {busy ? "저장 중…" : "저장하고 닫기"}
           </button>
         </div>
       </form>
