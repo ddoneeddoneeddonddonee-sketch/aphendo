@@ -5,3 +5,9 @@
 - Use `scripts/release.sh` or `.github/workflows/release.yml`. Both must check the private key before building and verify the final installer signature before uploading.
 - Keep private keys out of Git, logs, issues, and release assets. GitHub Actions uses the existing `TAURI_SIGNING_PRIVATE_KEY` secret; local builds use `~/.tauri/aphendo.key` or `APHENDO_SIGNING_KEY`.
 - A deliberate key rotation requires an explicit migration plan that works for installed versions and separate user authorization. Do not bypass signature checks to fix an update failure.
+
+# Pull requests
+
+- Write the PR body as a one- or two-line summary of what changes and why.
+- Keep the body at 500 characters or fewer, counting spaces, links, and issue references.
+- Name the linked issue with a closing keyword, such as `Closes #14`. If the PR does not finish the issue, use `Refs #13`.
