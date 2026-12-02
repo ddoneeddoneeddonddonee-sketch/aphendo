@@ -1,10 +1,16 @@
 import { useRef, useState } from "react";
 import { format } from "date-fns";
 import { Maximize2, Plus, X } from "lucide-react";
-import { API, imageUrl, type TrashHistory } from "./api";
+import { API, imageUrl, type CallNote, type TrashHistory } from "./api";
+import { SplitTodo } from "./split-todo";
+import { usePet } from "./use-pet";
+import { LinkedCalls, ProgressToggle } from "./todo-activity";
+import { Checklist, ProjectLine, Records } from "./todo-records";
 import { cn } from "@/lib/utils";
 import { useLayer } from "./layer";
 import { BrandMark, CompletionCheckbox } from "./brand-mark";
+import type { Change } from "./history";
+import { locate, periodOf, type CheckItem, type Note, type Project } from "./projects";
 
 export type Todo = {
   id: string;
@@ -25,6 +31,14 @@ export type Todo = {
   extra_captures?: string[];
   /** The todo whose completion added this one as a follow-up. */
   parent_id?: string | null;
+  /** Set while the todo is being worked on. Missing from servers before progress tracking. */
+  started_at?: string | null;
+  updated_at?: string | null;
+  /** Oldest first. */
+  history?: Change[];
+  checklist?: CheckItem[];
+  /** Comments, oldest first. */
+  notes?: Note[];
 };
 export type Repeat = "weekly" | "monthly";
 export const REPEAT_LABEL: Record<Repeat, string> = { weekly: "매주", monthly: "매월" };
@@ -71,6 +85,9 @@ export function TodoDetail({
   onFinish,
   onDraft,
   onOpenCapture,
+  parent,
+  calls = [],
+  projects = [],
   onDeleted,
   history = [],
 }: {
@@ -85,13 +102,20 @@ export function TodoDetail({
   /** Hands the filled-in form back instead of saving it. */
   onDraft?: (d: TodoDraft) => void;
   onOpenCapture?: (id: string) => void;
+  /** The todo whose completion added this one, when it still exists. */
+  parent?: Todo;
+  calls?: CallNote[];
+  projects?: Project[];
   onDeleted?: (id: string) => void;
   history?: TrashHistory[];
 }) {
+  // A project's task keeps a date inside the project's period, so its date picker is limited to it and cannot be cleared.
+  const period = periodOf(locate(projects, todo.id)?.project);
   const [initial] = useState(() => ({ ...todo, due: todo.due ?? "" }));
   const [form, setForm] = useState(initial);
   const [zoom, setZoom] = useState(false);
   const [error, setError] = useState("");
+  const splitOn = usePet().extras.split;
   const guard = useGuardedClose(JSON.stringify(form) !== JSON.stringify(initial), onClose);
   const ref = useRef<HTMLFormElement>(null);
   useLayer(guard.request, ref);
@@ -184,6 +208,11 @@ export function TodoDetail({
           )}
 
           <div className={cn("space-y-3 p-4", imageUrlOf && "md:w-1/2")}>
+            {parent && (
+              <p className="break-words text-xs text-white/50">
+                이전 할일 · <span className="text-white/80">{parent.title}</span>
+              </p>
+            )}
             {FIELDS.map(({ key, label, long }) => (
               <label key={key} className="block text-xs text-white/50">
                 {label}
@@ -192,6 +221,7 @@ export function TodoDetail({
                     rows={2}
                     className={cn(input, "resize-y")}
                     required={key === "title"}
+                    data-autofocus={(onDraft && key === "detail") || undefined}
                     value={form[key] ?? ""}
                     onChange={(e) => setForm({ ...form, [key]: e.target.value })}
                   />
@@ -204,8 +234,8 @@ export function TodoDetail({
             <label className="block text-xs text-white/50">
               제출기한 (마감일자)
               <div className="flex gap-2">
-                <input type="date" className={input} value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} />
-                {form.due && (
+                <input type="date" className={input} min={period?.start} max={period?.end} value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} />
+                {form.due && !period && (
                   <button type="button" className={cn(btn, "mt-1 shrink-0 border border-white/[0.1] text-xs text-white/60 hover:bg-white/10")} onClick={() => setForm({ ...form, due: "" })}>
                     마감 없음
                   </button>
@@ -260,6 +290,17 @@ export function TodoDetail({
                 완료 코멘트
                 <p className="mt-1 whitespace-pre-wrap text-sm text-white/80">{todo.done_note}</p>
               </div>
+            )}
+
+            {!isNew && (
+              <>
+                <ProgressToggle todo={todo} onChanged={onChanged} onError={setError} />
+                <LinkedCalls todo={todo} calls={calls} onChanged={onChanged} onError={setError} />
+                {!todo.done && splitOn && <SplitTodo todo={todo} onChanged={onChanged} />}
+                <ProjectLine todo={todo} projects={projects} onChanged={onChanged} onError={setError} />
+                <Checklist todo={todo} onChanged={onChanged} onError={setError} />
+                <Records todo={todo} onChanged={onChanged} onError={setError} />
+              </>
             )}
 
             {history.length > 0 && (
@@ -396,7 +437,7 @@ export function FinishTodo({ todo, captureIds, onClose, onChanged }: { todo: Tod
     </div>
     {drafting && (
       <TodoDetail
-        todo={{ ...todo, id: "", title: "", due: doneOn, detail: null, done: false, done_at: null, done_note: null, priority: 0, repeat: null }}
+        todo={{ ...todo, id: "", due: doneOn, detail: null, done: false, done_at: null, done_note: null, priority: 0, repeat: null }}
         captureIds={captureIds}
         onClose={() => setDrafting(false)}
         onChanged={() => {}}

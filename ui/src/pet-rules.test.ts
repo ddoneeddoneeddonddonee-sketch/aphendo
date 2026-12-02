@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { forEnabled, reactions } from "./pet-rules.ts";
+import { DEFAULT_LOOKS, parsePet, shadeOf } from "./pet-settings.ts";
+
+const todo = (id: string, o: Record<string, unknown> = {}) =>
+  ({ id, title: `t-${id}`, due: null, done: false, done_at: null, parent_id: null, created_at: `2026-01-0${id.length}`, ...o }) as never;
+const TODAY = "2026-11-30";
+const none = () => new Set<string>();
+const notWeaty = (rs: ReturnType<typeof reactions>) => rs.filter((r) => r.character !== "weaty");
+const lines = (rs: ReturnType<typeof reactions>, c: string) => rs.filter((r) => r.character === c).map((r) => r.line);
+
+assert.deepEqual(reactions(null, [todo("a", { done: true })], TODAY, none()), [], "first poll never celebrates an already-done todo");
+
+const finished = notWeaty(reactions(
+  [todo("a", { due: "2026-12-01" }), todo("b", { due: "2026-12-05" }), todo("c", { due: "2026-12-02" })],
+  [todo("a", { due: "2026-12-01", done: true }), todo("b", { due: "2026-12-05" }), todo("c", { due: "2026-12-02" })],
+  TODAY,
+  none(),
+));
+assert.equal(finished.length, 2);
+assert.deepEqual(lines(finished, "eaty"), ['좋아, 다음! "t-c"'], "eaty points at the earliest-due open todo");
+assert.equal(lines(finished, "sophie").length, 1, "sophie cheers once");
+
+const lastOne = reactions([todo("a")], [todo("a", { done: true })], TODAY, none());
+assert.deepEqual(lines(lastOne, "eaty"), ["좋아, 다음!"], "no next todo, no title");
+
+const overdueSet = [todo("o", { due: "2026-11-29" }), todo("kid", { due: "2026-11-01", parent_id: "o" }), todo("fine", { due: TODAY }), todo("d", { due: "2026-11-01", done: true })];
+const nag = notWeaty(reactions(overdueSet, overdueSet, TODAY, none()));
+assert.deepEqual(nag.map((r) => r.key), [`overdue:o:${TODAY}`], "only top-level, open, past-due todos nag");
+assert.equal(nag[0].character, "norty");
+assert.deepEqual(notWeaty(reactions(overdueSet, overdueSet, TODAY, new Set([`overdue:o:${TODAY}`]))), [], "a nag already seen today stays quiet");
+assert.ok(reactions(overdueSet, overdueSet, "2026-12-01", new Set([`overdue:o:${TODAY}`])).some((r) => r.key === "overdue:o:2026-12-01"), "it comes back the next day");
+
+const many = Array.from({ length: 6 }, (_, i) => todo(`m${i}`, { due: `2026-11-0${i + 1}` }));
+assert.equal(notWeaty(reactions(many, many, TODAY, none())).length, 3, "a backlog nags a few at a time");
+
+const crowded = [todo("x1", { due: "2026-12-03" }), todo("x2", { due: "2026-12-03" }), todo("x3", { due: "2026-12-03" }), todo("x4", { due: "2026-12-03", done: true })];
+const busy = notWeaty(reactions(crowded, crowded, TODAY, none()));
+assert.equal(busy.length, 1);
+assert.match(busy[0].line, /12\/03.*3개.*업무 집중/);
+assert.ok(!busy[0].line.includes("충돌"));
+const far = [todo("y1", { due: "2026-12-20" }), todo("y2", { due: "2026-12-20" }), todo("y3", { due: "2026-12-20" })];
+assert.deepEqual(notWeaty(reactions(far, far, TODAY, none())), [], "beyond 7 days is not crowded yet");
+const two = [todo("z1", { due: "2026-12-03" }), todo("z2", { due: "2026-12-03" })];
+assert.deepEqual(notWeaty(reactions(two, two, TODAY, none())), [], "two is not crowded");
+
+const everyone = reactions([todo("a")], [todo("a", { done: true })], TODAY, none());
+assert.deepEqual(forEnabled(everyone, { eaty: false, norty: true, weaty: true, sophie: true }).map((r) => r.character), ["sophie"], "a disabled character says nothing");
+assert.deepEqual(forEnabled(everyone, { eaty: false, norty: false, weaty: false, sophie: false }), []);
+
+const dflt = { visible: false, characters: { eaty: true, norty: true, weaty: true, sophie: true }, extras: { miniGlyphs: false, chat: false, split: false }, looks: DEFAULT_LOOKS };
+assert.deepEqual(parsePet(null), dflt);
+assert.deepEqual(parsePet("{not json"), dflt, "corrupt storage falls back to the default");
+assert.deepEqual(parsePet('{"visible":true,"characters":{"norty":false,"eaty":"x"}}'), { ...dflt, visible: true, characters: { eaty: true, norty: false, weaty: true, sophie: true } });
+assert.equal(parsePet('{"visible":true,"characters":{"eaty":true,"norty":true,"sophie":false}}').characters.weaty, true, "settings saved before weaty existed turn her on");
+
+const MON = "2026-11-30";
+const TUE = "2026-12-01";
+const working = [todo("w1", { started_at: "2026-11-29T01:00:00Z", title: "옛 일" }), todo("w2", { started_at: "2026-11-30T01:00:00Z", title: "보고서" }), todo("w3", { started_at: "2026-11-30T02:00:00Z", done: true })];
+const doing = reactions(working, working, TUE, none()).filter((r) => r.character === "eaty");
+assert.deepEqual(doing.map((r) => r.line), ['지금은 "보고서" 하는 중'], "eaty names the newest started, still-open todo, once");
+assert.deepEqual(reactions(working, working, TUE, new Set([doing[0].key])).filter((r) => r.character === "eaty"), [], "not again the same day");
+assert.equal(reactions(working, working, "2026-12-02", new Set([doing[0].key])).filter((r) => r.character === "eaty").length, 1, "again tomorrow");
+
+const loose = [todo("u1", { title: "첫째" }), todo("u2", { title: "둘째" }), todo("kid", { parent_id: "u1" }), todo("d", { due: "2026-12-02" }), todo("d2", { due: "2026-12-02" }), todo("d3", { due: "2026-12-03", done: true })];
+const ask = reactions(loose, loose, TUE, none()).filter((r) => r.character === "weaty");
+assert.equal(ask.length, 1, "one date question per poll");
+assert.equal(ask[0].line, '"첫째" 마감이 없네요. 12/03쯤 어때요?', "the emptiest weekday, not a crowded one");
+assert.equal(reactions(loose, loose, "2026-12-04", none()).filter((r) => r.character === "weaty")[0].line.includes("12/07"), true, "a Friday skips the weekend");
+const second = reactions(loose, loose, TUE, new Set([ask[0].key])).filter((r) => r.character === "weaty");
+assert.match(second[0].line, /둘째/, "next poll asks about the next todo");
+
+const week = [todo("m1", { due: "2026-11-30" }), todo("m2", { due: "2026-12-06" }), todo("m3", { due: "2026-12-07" }), todo("m4", { due: "2026-12-02", done: true })];
+assert.deepEqual(lines(reactions(week, week, MON, none()), "weaty"), ["이번 주 마감 2개"], "Monday summarizes the open todos due Mon to Sun");
+assert.deepEqual(reactions(week, week, MON, new Set([`week:${MON}`])), [], "once per Monday");
+assert.deepEqual(lines(reactions(week, week, TUE, none()), "weaty"), [], "no weekly line on other days");
+assert.deepEqual(lines(reactions([todo("z", { due: "2026-12-20" })], [todo("z", { due: "2026-12-20" })], MON, none()), "weaty"), [], "nothing due this week, nothing to say");
+assert.deepEqual(parsePet('{"extras":{"miniGlyphs":true,"chat":"yes"}}').extras, { miniGlyphs: true, chat: false, split: false }, "extras turn on only with a real true");
+assert.deepEqual(parsePet('{"extras":5,"characters":null}'), dflt, "wrong shapes fall back");
+const styled = parsePet('{"looks":{"eaty":{"body":"#ABCDEF","eyes":"happy","mouth":"open","accessory":"hat"},"norty":{"body":"red","eyes":"x","mouth":3,"accessory":null},"weaty":"junk"}}').looks;
+assert.deepEqual(styled.eaty, { body: "#abcdef", eyes: "happy", mouth: "open", accessory: "hat" }, "valid parts are kept");
+assert.deepEqual(styled.norty, DEFAULT_LOOKS.norty, "invalid parts fall back one by one");
+assert.deepEqual([styled.weaty, styled.sophie], [DEFAULT_LOOKS.weaty, DEFAULT_LOOKS.sophie], "missing or junk looks fall back");
+assert.equal(shadeOf("#ffffff"), "#d1d1d1");
+console.log("pet-rules ok");

@@ -22,3 +22,5 @@ export type TrashHistory = {
 };
 // Bypass images cached indefinitely by versions before permanent deletion existed.
 export const imageUrl = (id: string) => `${API}/api/captures/${id}/image?v=trash-1`;
+
+export type CallNote = { id: string; who: string; memo: string; created_at: string; /** The todo this memo was linked to. */ todo_id?: string | null };

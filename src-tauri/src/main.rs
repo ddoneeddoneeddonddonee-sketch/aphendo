@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -48,8 +48,10 @@ async fn open_overlays(app: &AppHandle) -> Result<(), String> {
         })
         .collect();
 
-    if let Some(main) = app.get_webview_window("main") {
-        main.hide().map_err(err)?;
+    for label in ["main", "pet"] {
+        if let Some(w) = app.get_webview_window(label) {
+            w.hide().map_err(err)?;
+        }
     }
     let frames = tauri::async_runtime::spawn_blocking(move || {
         std::thread::sleep(Duration::from_millis(120));
@@ -141,11 +143,59 @@ fn finish_snip(app: AppHandle, snip: State<Snip>) {
             let _ = w.destroy();
         }
     }
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.unminimize();
-        let _ = main.show();
+    if let Some(pet) = app.get_webview_window("pet") {
+        let _ = pet.show();
     }
+    let _ = show_main(app);
     snip.busy.store(false, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn show_main(app: AppHandle) -> Result<(), String> {
+    let main = app.get_webview_window("main").ok_or("메인 창 없음")?;
+    main.unminimize().map_err(err)?;
+    main.show().map_err(err)?;
+    main.set_focus().map_err(err)
+}
+
+const PET_SIZE: (f64, f64) = (240.0, 200.0);
+
+/// Idempotent. The pet sits at the bottom-right of the primary monitor's work area, clear of the taskbar and dock.
+// Async: building a window inside a sync command deadlocks WebView2 on Windows.
+#[tauri::command]
+async fn set_pet(app: AppHandle, visible: bool) -> Result<(), String> {
+    // Async commands run concurrently; two calls must not both find no pet and build two.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let existing = app.get_webview_window("pet");
+    if !visible {
+        return existing.map_or(Ok(()), |w| w.destroy().map_err(err));
+    }
+    if existing.is_some() {
+        return Ok(());
+    }
+    let monitor = app.primary_monitor().map_err(err)?.ok_or("모니터를 찾을 수 없음")?;
+    let area = monitor.work_area();
+    let k = monitor.scale_factor();
+    let (x, y) = ((area.position.x as f64 + area.size.width as f64) / k - PET_SIZE.0, (area.position.y as f64 + area.size.height as f64) / k - PET_SIZE.1);
+    let pet = WebviewWindowBuilder::new(&app, "pet", WebviewUrl::App("pet.html".into()))
+        .title("Aphendo Pet")
+        .inner_size(PET_SIZE.0, PET_SIZE.1)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .visible(false)
+        .build()
+        .map_err(err)?;
+    if cfg!(target_os = "macos") {
+        pet.set_position(LogicalPosition::new(x, y)).map_err(err)?;
+    } else {
+        pet.set_position(PhysicalPosition::new((x * k) as i32, (y * k) as i32)).map_err(err)?;
+    }
+    pet.show().map_err(err)
 }
 
 /// The newer version on the release feed, if any.
@@ -202,7 +252,13 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![start_snip, frozen_image, finish_snip, check_update, install_update])
+        .invoke_handler(tauri::generate_handler![start_snip, frozen_image, finish_snip, check_update, install_update, set_pet, show_main])
+        // Closing the main window quits the app, pet included; there is no tray to bring a hidden window back.
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
+        })
         .setup(|_app| {
             #[cfg(windows)]
             if let Some(window) = _app.get_webview_window("main") {
@@ -212,7 +268,7 @@ fn main() {
             }
             // ponytail: a second instance fails to bind and its window talks to the first one's server.
             tauri::async_runtime::spawn(async {
-                if let Err(e) = capture_core::serve(capture_core::data_dir(), None).await {
+                if let Err(e) = capture_core::serve(capture_core::data_dir(), None, capture_core::PORT).await {
                     eprintln!("core server stopped: {e}");
                 }
             });

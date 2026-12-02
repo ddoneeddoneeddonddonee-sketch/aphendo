@@ -2,10 +2,13 @@ import { StrictMode, useEffect, useMemo, useRef, useState, type MouseEvent, type
 import { createRoot } from "react-dom/client";
 import { addMonths, addWeeks, endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
-import { AlertTriangle, BarChart3, Camera, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, Minus, NotebookPen, Plus, Settings as Gear, Shrink, Trash2, X } from "lucide-react";
-import { API, imageUrl, type Capture, type TrashItem, type TrashHistory } from "./api";
+import { AlertTriangle, BarChart3, Camera, FolderKanban, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, MessageCircle, Minus, NotebookPen, PawPrint, Plus, Settings as Gear, Shrink, Trash2, X } from "lucide-react";
+import { API, imageUrl, type CallNote, type Capture, type TrashItem, type TrashHistory } from "./api";
 import { Trash } from "./trash";
 import { BrandMark } from "./brand-mark";
+import { ChatPanel } from "./chat-panel";
+import { readPet, writePet } from "./pet-settings";
+import { usePet } from "./use-pet";
 import { configured, fetchConfig, Settings, type ConfigView } from "./settings";
 import { MiniCalendar, MonthGrid, WeekBoard, workWeek } from "./calendar";
 import { DuplicateReview, type Pending } from "./duplicates";
@@ -17,15 +20,17 @@ import { WeeklyReport, type Report } from "./weekly";
 import { FollowUpTimeline } from "./timeline";
 import { cn } from "@/lib/utils";
 import { FinishTodo, TodoDetail, type Todo } from "./todo-detail";
+import { ProjectPage } from "./project-page";
+import { isDocument } from "./draft";
+import type { Project } from "./projects";
 
-type CallNote = { id: string; who: string; memo: string; created_at: string };
-type State = { captures: Capture[]; todos: Todo[]; calls?: CallNote[]; pending?: Pending[]; reports?: Report[]; evidence_captures?: Capture[]; history?: TrashHistory[] };
-type Page = "home" | "stats" | "weekly";
+type State = { captures: Capture[]; todos: Todo[]; calls?: CallNote[]; pending?: Pending[]; reports?: Report[]; projects?: Project[]; evidence_captures?: Capture[]; history?: TrashHistory[] };
+type Page = "home" | "projects" | "stats" | "weekly";
 
 declare global {
   interface Window {
     __TAURI__?: {
-      core: { invoke(cmd: string): Promise<unknown> };
+      core: { invoke(cmd: string, args?: object): Promise<unknown> };
       app: { getVersion(): Promise<string> };
       window: {
         getCurrentWindow(): TauriWindow;
@@ -97,7 +102,7 @@ async function call(path: string, init: RequestInit) {
   return true;
 }
 
-let refresh: () => void = () => {};
+let refresh: () => Promise<void> | void = () => {};
 // Reopening moves a todo out of 완료 back to 할 일; follow it there so it doesn't seem to vanish.
 let showReopened: (due: string | null) => void = () => {};
 // Checking off goes through the completion dialog; unchecking reopens right away.
@@ -121,9 +126,13 @@ async function asPngOrJpeg(file: Blob): Promise<Blob> {
 
 // A paste or drop only stages images; nothing goes to the analyzer until the user confirms.
 let stage: (images: Blob[]) => void = () => {};
+// Set while the 프로젝트 page is open: a plan document goes to its draft dialog instead.
+let takeDocument: ((doc: File) => void) | null = null;
 function upload(files: Blob[]) {
+  const doc = files.find((f): f is File => f instanceof File && isDocument(f.name));
+  if (doc && takeDocument) return setMsg(""), takeDocument(doc);
   const images = files.filter((f) => f.type.startsWith("image/"));
-  if (!images.length) return setMsg("이미지가 아닙니다. 캡처 후 Ctrl+V 하세요.");
+  if (!images.length) return setMsg(doc ? "프로젝트 화면에서 문서를 넣으면 프로젝트 초안을 만듭니다." : "이미지가 아닙니다. 캡처 후 Ctrl+V 하세요.");
   setMsg("");
   stage(images);
 }
@@ -753,18 +762,39 @@ function App() {
   const [dayOpen, setDayOpen] = useState<Date | null>(null);
   const [staged, setStaged] = useState<Blob[] | null>(null);
   stage = setStaged;
+  const [doc, setDoc] = useState<File | null>(null);
+  // A second document dropped while one is being drafted is ignored.
+  takeDocument = page === "projects" ? (f) => setDoc((d) => d ?? f) : null;
   const [viewing, setViewing] = useState<string | null>(null);
   const [enlarged, setEnlarged] = useState<string | null>(null);
   const [capturesOpen, setCapturesOpen] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState<Date | null>(null);
   actions.open = setEditing;
+  actions.parentOf = (t) => (t.parent_id ? state.todos.find((p) => p.id === t.parent_id) : undefined);
   const [finishing, setFinishing] = useState<Todo | null>(null);
   finishTodo = setFinishing;
   const [reviewOpen, setReviewOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [config, setConfig] = useState<ConfigView | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [petOn, setPetOn] = useState(() => readPet().visible);
+  const togglePet = () => {
+    const visible = !petOn;
+    writePet({ ...readPet(), visible });
+    setPetOn(visible);
+    tauri?.core.invoke("set_pet", { visible });
+  };
+  useEffect(() => {
+    if (petOn) tauri?.core.invoke("set_pet", { visible: true });
+    // Restores the saved choice once at startup; later changes go through togglePet.
+  }, []);
+  const { extras } = usePet();
+  const [chatOpen, setChatOpen] = useState(false);
+  const [lastOpenedId, setLastOpenedId] = useState<string>();
+  useEffect(() => {
+    if (editing) setLastOpenedId(editing);
+  }, [editing]);
   const [theme, setTheme] = useState(readTheme);
 
   // Evidence on hover: shown after a short rest so passing over rows does nothing, kept while the pointer
@@ -851,7 +881,7 @@ function App() {
   }, []);
 
   const pending = state.pending ?? [];
-  const busy = !!(editing || adding || finishing || settingsOpen || staged || dayOpen || capturesOpen || viewing || enlarged || drawer || sideOpen || trashOpen);
+  const busy = !!(doc || editing || adding || finishing || settingsOpen || staged || dayOpen || capturesOpen || viewing || enlarged || drawer || sideOpen || trashOpen);
   // New look-alikes open the check by themselves, unless the user is in the middle of another popup.
   const seenPending = useRef(0);
   useEffect(() => {
@@ -903,7 +933,7 @@ function App() {
         : `${format(week[0], "yyyy년 M월 d일")} – ${format(week[4], "M월 d일")}`;
 
   const detail = edited && (
-    <TodoDetail key={edited.id} todo={edited} captureIds={liveCaptures(edited)} onClose={() => setEditing(null)} onChanged={refresh} onReopen={showReopened} onFinish={setFinishing} onOpenCapture={setEnlarged} onDeleted={notifyTrashed} history={state.history?.filter((h) => h.entity_id === edited.id)} />
+    <TodoDetail key={edited.id} todo={edited} captureIds={liveCaptures(edited)} onClose={() => setEditing(null)} onChanged={refresh} onReopen={showReopened} onFinish={setFinishing} onOpenCapture={setEnlarged} parent={actions.parentOf(edited)} calls={state.calls} projects={state.projects} onDeleted={notifyTrashed} history={state.history?.filter((h) => h.entity_id === edited.id)} />
   );
   const confirmUpload = staged && <ConfirmUpload images={staged} onClose={() => setStaged(null)} />;
   const finish = finishing && <FinishTodo key={finishing.id} todo={finishing} captureIds={liveCaptures(finishing)} onClose={() => setFinishing(null)} onChanged={refresh} />;
@@ -943,6 +973,7 @@ function App() {
         [
           ["홈", Home, page === "home", () => setPage("home")],
           ["목록", List, drawer, () => setDrawer(!drawer)],
+          ["프로젝트", FolderKanban, page === "projects", () => setPage("projects")],
           ["통계", BarChart3, page === "stats", () => setPage("stats")],
           ["주간업무", NotebookPen, page === "weekly", () => setPage("weekly")],
           [trashLoading ? "불러오는 중" : "휴지통", Trash2, trashOpen, () => { if (!trashLoading) void openTrash(); }],
@@ -952,7 +983,7 @@ function App() {
         <button
           key={label}
           type="button"
-          aria-current={active && (label === "홈" || label === "통계" || label === "주간업무") ? "page" : undefined}
+          aria-current={active && (label === "홈" || label === "프로젝트" || label === "통계" || label === "주간업무") ? "page" : undefined}
           aria-pressed={label === "목록" ? drawer : undefined}
           onClick={() => {
             go();
@@ -1062,7 +1093,7 @@ function App() {
         </div>
         </>
         ) : (
-          <h2 className="text-base font-semibold">{page === "stats" ? "통계" : "주간업무"}</h2>
+          <h2 className="text-base font-semibold">{{ stats: "통계", weekly: "주간업무", projects: "프로젝트" }[page]}</h2>
         )}
         <span className="flex-1" />
         {tauri && (
@@ -1087,6 +1118,16 @@ function App() {
           </button>
         )}
         <UpdateButton />
+        {extras.chat && (
+          <button className={cn(iconBtn, "press-squash", chatOpen && "bg-orange-500/15 text-orange-300 light:text-orange-700")} title="캐릭터와 대화" aria-label="캐릭터와 대화" aria-pressed={chatOpen} onClick={() => setChatOpen(!chatOpen)}>
+            <MessageCircle size={17} />
+          </button>
+        )}
+        {tauri && (
+          <button className={cn(iconBtn, petOn && "bg-orange-500/15 text-orange-300 light:text-orange-700")} title={petOn ? "Pet 숨기기" : "Pet 보이기"} aria-label={petOn ? "Pet 숨기기" : "Pet 보이기"} aria-pressed={petOn} onClick={togglePet}>
+            <PawPrint size={17} />
+          </button>
+        )}
         <button className={iconBtn} title="오늘 할일만 작게 보기" aria-label="작게 보기" onClick={() => compactMode(true)}>
           <Shrink size={17} />
         </button>
@@ -1113,6 +1154,8 @@ function App() {
         <main className="min-w-0 flex-1 overflow-y-auto">
           {page === "weekly" ? (
             <WeeklyReport reports={state.reports} />
+          ) : page === "projects" ? (
+            <ProjectPage projects={state.projects ?? []} todos={state.todos} onChanged={() => refresh()} doc={doc} onDoc={setDoc} />
           ) : page === "stats" ? (
             <div className="mx-auto max-w-3xl space-y-8 p-6">
               <h1 className="text-xl font-semibold">통계</h1>
@@ -1164,6 +1207,7 @@ function App() {
       {enlargedView}
       {evidence}
       {trashOpen && <Trash items={trashItems} onRestore={(ids) => changeTrash("restore", ids)} onPurge={(ids) => changeTrash("purge", ids)} onClose={() => setTrashOpen(false)} />}
+      {extras.chat && <ChatPanel open={chatOpen} onClose={() => setChatOpen(false)} todos={state.todos} selectedId={lastOpenedId} />}
       {undoToast}
       {errorToast}
       {dragging && (
