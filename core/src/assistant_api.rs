@@ -305,6 +305,15 @@ fn select<'a>(data: &'a Data, request: &SophieRequest, today: NaiveDate) -> Vec<
         "있지",
         "있을까",
         "목록",
+        "추려줘",
+        "골라줘",
+        "안한거",
+        "안한것",
+        "안끝난거",
+        "남은거",
+        "관련",
+        "관련된",
+        "관련한",
     ];
     let tokens: Vec<String> = request
         .message
@@ -320,6 +329,12 @@ fn select<'a>(data: &'a Data, request: &SophieRequest, today: NaiveDate) -> Vec<
     let forms = |token: &str| {
         let mut forms = vec![token.to_string()];
         for suffix in [
+            "관련해서",
+            "관련된",
+            "관련한",
+            "관련",
+            "에관한",
+            "에대한",
             "에서는",
             "에서",
             "으로",
@@ -746,6 +761,17 @@ mod tests {
             ids(&d, &request("그중 미완료", &["deleted"])).is_empty(),
             "missing IDs cannot expand scope to all tasks"
         );
+    }
+
+    #[test]
+    fn a_topic_with_a_trailing_noun_and_a_request_verb_still_finds_its_open_tasks() {
+        let mut d = data();
+        d.todos.push(todo("g1", "졸업 사정 자료 제출", false, Some("2026-12-10")));
+        d.todos.push(todo("g2", "졸업생 설문 취합", true, None));
+        d.todos.push(todo("g3", "학위 서류 검토", false, None));
+        d.todos[6].detail = Some("졸업 요건 확인".into());
+        assert_eq!(ids(&d, &request("졸업관련 업무 안한거 추려줘", &[])), vec!["g1", "g3"]);
+        assert_eq!(ids(&d, &request("졸업 관련된 일 골라줘", &[])), vec!["g1", "g3", "g2"]);
     }
 
     #[test]
