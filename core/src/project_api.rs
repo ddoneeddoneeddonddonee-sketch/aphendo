@@ -15,7 +15,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/projects/draft", post(draft_project))
         .route("/api/projects/import", post(import_project))
         .route("/api/projects/{id}/source", get(source_doc))
-        .route("/api/projects/{id}", patch(rename_project).delete(delete_project))
+        .route("/api/projects/{id}", patch(edit_project).delete(delete_project))
         .route("/api/projects/{id}/stages", post(add_stage))
         .route("/api/projects/{id}/stages/{stage}", patch(edit_stage).delete(delete_stage))
         .route("/api/projects/{id}/stages/{stage}/todos", post(add_to_stage))
@@ -29,12 +29,13 @@ pub(super) fn routes() -> Router<App> {
 }
 
 /// 201 with the body, 204 without one, or the refusal as a status and its Korean text.
-fn answer<T: Serialize>(created: bool, r: std::io::Result<Result<T, Refused>>) -> ApiResult {
+pub(super) fn answer<T: Serialize>(created: bool, r: std::io::Result<Result<T, Refused>>) -> ApiResult {
     match r.map_err(internal)? {
         Ok(v) if created => Ok((StatusCode::CREATED, Json(v)).into_response()),
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
         Err(Refused::Missing(m)) => Err((StatusCode::NOT_FOUND, m.into())),
         Err(Refused::Invalid(m)) => Err((StatusCode::BAD_REQUEST, m.into())),
+        Err(Refused::Rule(m)) => Err((StatusCode::BAD_REQUEST, m)),
         Err(Refused::Conflict(m)) => Err((StatusCode::CONFLICT, m.into())),
     }
 }
@@ -42,6 +43,11 @@ fn answer<T: Serialize>(created: bool, r: std::io::Result<Result<T, Refused>>) -
 #[derive(Deserialize)]
 struct NewProject {
     name: String,
+    /// Both are required; absent ones are refused with a Korean message rather than a parse error.
+    #[serde(default)]
+    start: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    end: Option<chrono::NaiveDate>,
     #[serde(default)]
     stages: Vec<String>,
     /// Makes this todo the first task of the first stage.
@@ -50,16 +56,19 @@ struct NewProject {
 }
 
 async fn create_project(State(app): State<App>, Json(p): Json<NewProject>) -> ApiResult {
-    answer(true, app.store.create_project(&p.name, p.stages, p.todo_id))
+    answer(true, app.store.create_project(&p.name, p.start, p.end, p.stages, p.todo_id))
 }
 
+/// The name and/or the period; a period given in part is completed from the stored one.
 #[derive(Deserialize)]
-struct Name {
-    name: String,
+struct ProjectPatch {
+    name: Option<String>,
+    start: Option<chrono::NaiveDate>,
+    end: Option<chrono::NaiveDate>,
 }
 
-async fn rename_project(State(app): State<App>, Path(id): Path<String>, Json(p): Json<Name>) -> ApiResult {
-    answer(false, app.store.rename_project(&id, &p.name))
+async fn edit_project(State(app): State<App>, Path(id): Path<String>, Json(p): Json<ProjectPatch>) -> ApiResult {
+    answer(false, app.store.edit_project(&id, p.name.as_deref(), p.start, p.end))
 }
 
 /// The kept source document goes with the project.
@@ -362,6 +371,7 @@ mod tests {
         assert_eq!(v["source"], json!({ "filename": "운영 계획.hwpx", "chars": chars, "truncated": false }));
         assert_eq!(v["draft"]["name"], format!("AX브릿지 운영 계획 ({chars}자)"), "the AI got the extracted text");
         assert_eq!(v["draft"]["stages"][0]["tasks"], json!([{ "title": "계획서 제출", "due": "2026-08-31", "detail": null }, { "title": "결과 보고", "due": null, "detail": null }]));
+        assert_eq!(v["draft"]["period"], json!({ "start": "2026-08-01", "end": "2027-02-28" }), "the period the server read comes through");
         assert_eq!(send(&app, "GET", "/api/state", None).await.1, empty, "a draft stores nothing");
         assert!(!dir.join("projects").exists(), "nor keeps the file");
 
@@ -382,17 +392,31 @@ mod tests {
         draft["stages"][0]["tasks"][1]["title"] = json!(" ");
         let (s, _) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+        draft["stages"][0]["tasks"][1]["title"] = json!("결과 보고");
+        let (s, msg) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
+        assert_eq!((s, msg.as_str().unwrap()), (StatusCode::BAD_REQUEST, "'결과 보고': 업무 날짜를 정하세요"), "an undated task is refused");
+        draft["stages"][0]["tasks"][1]["due"] = json!("2027-03-01");
+        let (s, msg) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
+        assert_eq!((s, msg.as_str().unwrap()), (StatusCode::BAD_REQUEST, "'결과 보고': 업무 날짜는 프로젝트 기간(2026-08-01 ~ 2027-02-28) 안이어야 합니다"));
+        draft["stages"][0]["tasks"][1]["due"] = json!("2027-02-28");
+        let no_period = draft["period"].take();
+        let (s, _) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "no period");
+        draft["period"] = json!({ "start": "2026-08-01", "end": null });
+        let (s, _) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "half a period");
+        draft["period"] = no_period;
         assert_eq!(send(&app, "GET", "/api/state", None).await.1, empty, "a refused import stores nothing");
         assert_eq!(std::fs::read_dir(dir.join("projects")).unwrap().count(), 0, "and keeps no file");
 
-        draft["stages"][0]["tasks"][1]["title"] = json!("결과 보고");
         let (s, p) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
         assert_eq!(s, StatusCode::CREATED, "{p}");
+        assert_eq!((p["start"].clone(), p["end"].clone()), (json!("2026-08-01"), json!("2027-02-28")));
         let state = send(&app, "GET", "/api/state", None).await.1;
         assert_eq!(state["projects"].as_array().unwrap().len(), 1);
         assert_eq!(state["projects"][0]["source"]["filename"], "운영 계획.hwpx");
         let titles: Vec<_> = state["todos"].as_array().unwrap().iter().map(|t| (t["title"].as_str().unwrap(), t["due"].clone())).collect();
-        assert_eq!(titles, [("계획서 제출", json!("2026-08-31")), ("결과 보고", json!(null))]);
+        assert_eq!(titles, [("계획서 제출", json!("2026-08-31")), ("결과 보고", json!("2027-02-28"))]);
 
         let pid = p["id"].as_str().unwrap();
         let res = app.clone().oneshot(Request::get(format!("/api/projects/{pid}/source")).body(Body::empty()).unwrap()).await.unwrap();
@@ -406,24 +430,32 @@ mod tests {
         assert!(!dir.join("projects").join(pid).exists(), "the document goes with its project");
     }
 
+    /// A store written before periods existed: one project of three tasks, two of them undated.
+    fn legacy_store(dir: &std::path::Path) {
+        let todo = |id: &str, title: &str, due: Value| json!({ "id": id, "capture_id": "", "title": title, "due": due, "sender": null, "method": null, "contact": null, "detail": null,
+            "done": false, "done_at": null, "done_note": null, "priority": 0, "repeat": null, "created_at": "2026-10-01T00:00:00Z",
+            "extra_captures": [], "parent_id": null, "started_at": null, "updated_at": null, "history": [] });
+        std::fs::create_dir_all(dir).unwrap();
+        let old = json!({
+            "captures": [], "calls": [], "pending": [], "reports": [],
+            "todos": [todo("t1", "예산 계획서 취합", Value::Null), todo("t2", "안내문 발송", json!("2026-12-10")), todo("t3", "다른 단계의 업무", Value::Null)],
+            "projects": [{ "id": "p1", "name": "브릿지", "created_at": "2026-11-20T00:00:00Z", "notes": [],
+                "stages": [{ "id": "s1", "name": "접수", "todo_ids": ["t1", "t2"] }, { "id": "s2", "name": "심사", "todo_ids": ["t3"] }] }]
+        });
+        std::fs::write(dir.join("store.json"), serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+    }
+
     #[tokio::test]
     async fn suggestions_name_the_stage_and_its_undated_tasks_and_store_nothing() {
         use base64::Engine;
         use crate::doc_text::tests::{hwpx_of, para};
         crate::tests::stub_server();
         let dir = std::env::temp_dir().join(format!("ct-suggest-api-{}", crate::store::new_id()));
+        legacy_store(&dir);
         let app = crate::router(dir.clone()).unwrap();
-        let (_, p) = send(&app, "POST", "/api/projects", Some(json!({ "name": "브릿지", "stages": ["접수", "심사"] }))).await;
-        let (pid, first, second) = (p["id"].as_str().unwrap(), p["stages"][0]["id"].as_str().unwrap(), p["stages"][1]["id"].as_str().unwrap());
+        let (pid, first, second) = ("p1", "s1", "s2");
         let url = |stage: &str| format!("/api/projects/{pid}/stages/{stage}/suggest");
-        let add = |title: &'static str, due: Value| {
-            let app = app.clone();
-            let uri = format!("/api/projects/{pid}/stages/{first}/todos");
-            async move { send(&app, "POST", &uri, Some(json!({ "title": title, "due": due }))).await.1["todo"]["id"].as_str().unwrap().to_string() }
-        };
-        let undated = add("예산 계획서 취합", Value::Null).await;
-        add("안내문 발송", json!("2026-12-10")).await;
-        let (_, other) = send(&app, "POST", &format!("/api/projects/{pid}/stages/{second}/todos"), Some(json!({ "title": "다른 단계의 업무" }))).await;
+        let (undated, other) = ("t1", json!({ "todo": { "id": "t3" } }));
         let before = send(&app, "GET", "/api/state", None).await.1;
 
         let (s, v) = send(&app, "POST", &url(first), None).await;
@@ -444,7 +476,7 @@ mod tests {
         assert_eq!(s, StatusCode::NOT_FOUND);
 
         let doc = hwpx_of(&[&para("AX브릿지 운영 계획")]);
-        let draft = json!({ "name": "문서 프로젝트", "stages": [{ "name": "접수", "tasks": [] }] });
+        let draft = json!({ "name": "문서 프로젝트", "period": { "start": "2026-08-01", "end": "2027-02-28" }, "stages": [{ "name": "접수", "tasks": [] }] });
         let file = json!({ "filename": "운영 계획.hwpx", "data_base64": base64::engine::general_purpose::STANDARD.encode(&doc) });
         let (s, p) = send(&app, "POST", "/api/projects/import", Some(json!({ "draft": draft, "source": file }))).await;
         assert_eq!(s, StatusCode::CREATED, "{p}");
@@ -463,11 +495,11 @@ mod tests {
     #[tokio::test]
     async fn a_project_is_driven_over_http_and_shows_in_state() {
         let app = crate::router(std::env::temp_dir().join(format!("ct-proj-api-{}", crate::store::new_id()))).unwrap();
-        let (s, p) = send(&app, "POST", "/api/projects", Some(json!({ "name": "브릿지", "stages": ["접수", "심사"] }))).await;
+        let (s, p) = send(&app, "POST", "/api/projects", Some(json!({ "name": "브릿지", "start": "2026-01-01", "end": "2026-12-31", "stages": ["접수", "심사"] }))).await;
         assert_eq!(s, StatusCode::CREATED, "{p}");
         let (pid, first, second) = (p["id"].as_str().unwrap(), p["stages"][0]["id"].as_str().unwrap(), p["stages"][1]["id"].as_str().unwrap());
 
-        let (s, added) = send(&app, "POST", &format!("/api/projects/{pid}/stages/{first}/todos"), Some(json!({ "title": "심사지 작성" }))).await;
+        let (s, added) = send(&app, "POST", &format!("/api/projects/{pid}/stages/{first}/todos"), Some(json!({ "title": "심사지 작성", "due": "2026-05-01" }))).await;
         assert_eq!(s, StatusCode::CREATED, "{added}");
         let tid = added["todo"]["id"].as_str().unwrap();
 
@@ -502,5 +534,75 @@ mod tests {
         assert_eq!((state["projects"].clone(), state["todos"].as_array().unwrap().len()), (json!([]), 1), "the todo outlives its project");
         let (s, _) = send(&app, "DELETE", &format!("/api/projects/{pid}"), None).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_period_is_required_and_holds_every_task_date() {
+        let app = crate::router(std::env::temp_dir().join(format!("ct-period-api-{}", crate::store::new_id()))).unwrap();
+        let empty = send(&app, "GET", "/api/state", None).await.1;
+        for body in [json!({ "name": "a" }), json!({ "name": "a", "start": "2026-01-01" }), json!({ "name": "a", "start": "2026-05-01", "end": "2026-04-30" })] {
+            let (s, msg) = send(&app, "POST", "/api/projects", Some(body)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{msg}");
+            assert!(msg.as_str().is_some_and(|m| m.contains("시작일")), "{msg}");
+        }
+        assert_eq!(send(&app, "GET", "/api/state", None).await.1, empty, "nothing was created");
+
+        let (_, p) = send(&app, "POST", "/api/projects", Some(json!({ "name": "브릿지", "start": "2026-03-01", "end": "2026-08-31", "stages": ["접수"] }))).await;
+        let (pid, st) = (p["id"].as_str().unwrap(), p["stages"][0]["id"].as_str().unwrap());
+        let add = |due: Value| {
+            let app = app.clone();
+            let uri = format!("/api/projects/{pid}/stages/{st}/todos");
+            async move { send(&app, "POST", &uri, Some(json!({ "title": "업무", "due": due }))).await }
+        };
+        assert_eq!(add(Value::Null).await, (StatusCode::BAD_REQUEST, json!("업무 날짜를 정하세요")));
+        let (s, msg) = add(json!("2026-09-01")).await;
+        assert_eq!((s, msg), (StatusCode::BAD_REQUEST, json!("업무 날짜는 프로젝트 기간(2026-03-01 ~ 2026-08-31) 안이어야 합니다")));
+        assert_eq!(send(&app, "POST", &format!("/api/projects/{pid}/stages/{st}/todos"), Some(json!({ "title": "업무" }))).await.0, StatusCode::BAD_REQUEST, "an absent due is a null due");
+        let (s, added) = add(json!("2026-08-31")).await;
+        assert_eq!(s, StatusCode::CREATED, "{added}");
+        let tid = added["todo"]["id"].as_str().unwrap();
+
+        let patch = |body: Value| {
+            let app = app.clone();
+            async move { send(&app, "PATCH", &format!("/api/todos/{tid}"), Some(body)).await }
+        };
+        assert_eq!(patch(json!({ "due": null })).await, (StatusCode::BAD_REQUEST, json!("업무 날짜를 정하세요")));
+        assert_eq!(patch(json!({ "due": "2026-02-28" })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(patch(json!({ "due": "2026-04-01" })).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(patch(json!({ "title": "이름만" })).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(send(&app, "PATCH", "/api/todos/nope", Some(json!({ "due": null }))).await.0, StatusCode::NOT_FOUND);
+        let (_, state) = send(&app, "GET", "/api/state", None).await;
+        assert_eq!((state["todos"][0]["due"].clone(), state["todos"][0]["title"].clone()), (json!("2026-04-01"), json!("이름만")));
+
+        let period = |body: Value| {
+            let app = app.clone();
+            async move { send(&app, "PATCH", &format!("/api/projects/{pid}"), Some(body)).await }
+        };
+        let (s, msg) = period(json!({ "start": "2026-05-01" })).await;
+        assert_eq!((s, msg), (StatusCode::BAD_REQUEST, json!("기간 밖에 날짜가 있는 업무가 1개 있습니다. 먼저 그 업무의 날짜를 옮기세요")));
+        assert_eq!(period(json!({ "end": "2026-02-01" })).await.0, StatusCode::BAD_REQUEST, "end before start");
+        assert_eq!(period(json!({ "start": "2026-04-01", "end": "2026-12-31" })).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(period(json!({ "name": "새 이름" })).await.0, StatusCode::NO_CONTENT, "renaming alone still works");
+        let (_, state) = send(&app, "GET", "/api/state", None).await;
+        assert_eq!((state["projects"][0]["name"].clone(), state["projects"][0]["start"].clone(), state["projects"][0]["end"].clone()), (json!("새 이름"), json!("2026-04-01"), json!("2026-12-31")));
+    }
+
+    #[tokio::test]
+    async fn a_project_saved_before_periods_loads_and_waits_for_one() {
+        let dir = std::env::temp_dir().join(format!("ct-legacy-api-{}", crate::store::new_id()));
+        legacy_store(&dir);
+        let app = crate::router(dir).unwrap();
+        let (s, state) = send(&app, "GET", "/api/state", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!((state["projects"][0]["start"].clone(), state["projects"][0]["end"].clone()), (Value::Null, Value::Null));
+        let (s, msg) = send(&app, "PATCH", "/api/todos/t2", Some(json!({ "due": "2026-12-11" }))).await;
+        assert_eq!((s, msg), (StatusCode::BAD_REQUEST, json!("프로젝트 기간을 먼저 정하세요")));
+        let (s, _) = send(&app, "POST", "/api/projects/p1/stages/s1/todos", Some(json!({ "title": "새", "due": "2026-12-11" }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _) = send(&app, "PUT", "/api/projects/p1/place", Some(json!({ "todo_id": "t1", "stage_id": "s2", "index": 0 }))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "reordering inside the project needs no date");
+        assert_eq!(send(&app, "PATCH", "/api/projects/p1", Some(json!({ "start": "2026-11-01", "end": "2026-12-31" }))).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(send(&app, "PATCH", "/api/todos/t2", Some(json!({ "due": "2026-12-11" }))).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(send(&app, "PATCH", "/api/projects/p1", Some(json!({ "end": "2026-12-10" }))).await.0, StatusCode::BAD_REQUEST, "t2 now sits after the new end");
     }
 }

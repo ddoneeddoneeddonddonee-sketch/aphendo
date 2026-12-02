@@ -80,6 +80,17 @@ fn loose_date(cell: &str) -> Option<NaiveDate> {
     }
 }
 
+/// The 운영기간 or 사업기간 line ("2026년 08월 ~ 2027년 02월"): the first day of the first month to the last day
+/// of the last month. Any other text gives none, as the real server does when the document states no period.
+fn period_of(text: &str) -> Option<(NaiveDate, NaiveDate)> {
+    let line = text.lines().find(|l| l.contains("운영기간") || l.contains("사업기간"))?;
+    let nums: Vec<i32> = line.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
+    let [y1, m1, y2, m2] = nums[..4.min(nums.len())] else { return None };
+    let start = NaiveDate::from_ymd_opt(y1, m1 as u32, 1)?;
+    let end = NaiveDate::from_ymd_opt(y2 + m2 / 12, (m2 % 12) as u32 + 1, 1)?.pred_opt()?;
+    Some((start, end))
+}
+
 async fn fake_delay() {
     let delay = std::env::var("FAKE_DELAY").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
     tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
@@ -142,7 +153,8 @@ impl Fake {
                 Some(serde_json::json!({ "name": r[0], "tasks": [{ "title": title, "due": due, "detail": format!("일정: {}", r[1]) }] }))
             })
             .collect();
-        Ok(CallToolResult::structured(serde_json::json!({ "name": name, "stages": stages })))
+        let period = period_of(&a.text).map(|(start, end)| serde_json::json!({ "start": start, "end": end }));
+        Ok(CallToolResult::structured(serde_json::json!({ "name": name, "stages": stages, "period": period })))
     }
 
     /// Three new tasks for the stage (the first dated, the second named after the document's size, the third a

@@ -20,7 +20,7 @@ const AX_BRIDGE: &Plan = &[
     ("예산 계획서 제출", &[("전공별 교과목 개발 계획 및 예산 신청서 제출", Some("2026-08-31"), true, &[])]),
     ("교과목 개발", &[
         ("C형 학과 융합MD 교육과정 개발안 제출 확인", Some("2026-09-30"), true, &[]),
-        ("교무처 교육과정 개편안 제출 안내", None, false, &[]),
+        ("교무처 교육과정 개편안 제출 안내", Some("2026-12-04"), false, &[]),
         ("개발 교과목명 AI 명시 여부 확인", Some("2026-12-11"), false, &["A형 1과목", "B형 5과목", "C형 융합MD 포함 과목"]),
         ("확정 예산 용도별 집행 점검", Some("2026-12-18"), false, &[]),
     ]),
@@ -35,7 +35,7 @@ const AX_BRIDGE: &Plan = &[
 /// Adds the project and its todos to `store`, done ones checked off on their due day.
 pub fn seed_ax_bridge(store: &Store) -> std::io::Result<Project> {
     let refused = |e| std::io::Error::other(format!("{e:?}"));
-    let project = store.create_project("2026 AX브릿지 교과목 개발 지원", AX_BRIDGE.iter().map(|(s, _)| s.to_string()).collect(), None)?.map_err(refused)?;
+    let project = store.create_project("2026 AX브릿지 교과목 개발 지원", NaiveDate::from_ymd_opt(2026, 6, 1), NaiveDate::from_ymd_opt(2027, 2, 28), AX_BRIDGE.iter().map(|(s, _)| s.to_string()).collect(), None)?.map_err(refused)?;
     for (stage, (_, tasks)) in project.stages.iter().zip(AX_BRIDGE) {
         for (title, due, done, checklist) in *tasks {
             let due = due.map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap());
@@ -77,7 +77,7 @@ mod tests {
         assert_eq!(d.todos.len(), p.stages.iter().map(|s| s.todo_ids.len()).sum::<usize>(), "every task is a todo in the list, once");
 
         let notice = by_title("교무처 교육과정 개편안 제출 안내");
-        s.update_todo(&notice.id, TodoPatch { due: Some(NaiveDate::from_ymd_opt(2027, 1, 8)), ..Default::default() }).unwrap();
+        s.update_todo(&notice.id, TodoPatch { due: Some(NaiveDate::from_ymd_opt(2027, 1, 8)), ..Default::default() }).unwrap().unwrap();
         s.place(&p.id, &notice.id, &p.stages[5].id, 0).unwrap().unwrap();
         let moved = s.snapshot().todos.into_iter().find(|t| t.id == notice.id).unwrap();
         assert_eq!(moved.due, NaiveDate::from_ymd_opt(2027, 1, 8), "a date set anywhere is the project's date; moving keeps it");

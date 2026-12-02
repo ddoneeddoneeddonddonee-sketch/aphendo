@@ -257,6 +257,19 @@ pub struct ProjectDraft {
     pub name: String,
     #[serde(default)]
     pub stages: Vec<DraftStage>,
+    /// The project's period, as the document states it (or as the user set it before confirming). An
+    /// older server sends none.
+    #[serde(default, deserialize_with = "lenient_period")]
+    pub period: Option<DraftPeriod>,
+}
+
+/// Each end may be unknown.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DraftPeriod {
+    #[serde(default, deserialize_with = "lenient_date")]
+    pub start: Option<NaiveDate>,
+    #[serde(default, deserialize_with = "lenient_date")]
+    pub end: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -279,6 +292,11 @@ pub struct DraftTask {
     pub done: bool,
 }
 
+fn lenient_period<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DraftPeriod>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 fn lenient_date<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NaiveDate>, D::Error> {
     let v = Option::<serde_json::Value>::deserialize(d)?;
     Ok(v.as_ref().and_then(|v| v.as_str()).and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()))
@@ -291,7 +309,7 @@ impl ProjectDraft {
             let tasks = s.tasks.into_iter().filter_map(|t| Some(DraftTask { title: nonempty(Some(t.title))?, due: t.due, detail: nonempty(t.detail), done: false })).collect();
             Some(DraftStage { name: nonempty(Some(s.name))?, tasks })
         });
-        ProjectDraft { name: self.name.trim().to_string(), stages: stages.collect() }
+        ProjectDraft { name: self.name.trim().to_string(), stages: stages.collect(), period: self.period }
     }
 }
 
@@ -504,12 +522,25 @@ mod tests {
             d,
             ProjectDraft {
                 name: "AX브릿지".into(),
+                period: None,
                 stages: vec![
                     DraftStage { name: "예산 계획".into(), tasks: vec![task("예산 계획서 제출", NaiveDate::from_ymd_opt(2026, 8, 31), None), task("결과 보고", None, Some("결과보고서"))] },
                     DraftStage { name: "정산".into(), tasks: vec![] },
                 ]
             }
         );
+    }
+
+    #[test]
+    fn a_draft_period_tolerates_a_missing_field_a_bad_date_and_a_bad_shape() {
+        let period = |v: serde_json::Value| parse_payload::<ProjectDraft>(CallToolResult::structured(json!({ "name": "a", "stages": [], "period": v })), "name/stages").unwrap().period;
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d);
+        assert_eq!(period(json!({ "start": "2026-08-01", "end": "2027-02-28" })), Some(DraftPeriod { start: day(8, 1), end: NaiveDate::from_ymd_opt(2027, 2, 28) }));
+        assert_eq!(period(json!({ "start": "2026-08-01", "end": "later" })), Some(DraftPeriod { start: day(8, 1), end: None }));
+        assert_eq!(period(json!({ "start": null, "end": null })), Some(DraftPeriod::default()));
+        assert_eq!(period(json!("2026")), None, "a period of the wrong shape is no period");
+        let old = parse_payload::<ProjectDraft>(CallToolResult::structured(json!({ "name": "a", "stages": [] })), "name/stages").unwrap();
+        assert_eq!(old.period, None, "an older server sends none");
     }
 
     #[test]
