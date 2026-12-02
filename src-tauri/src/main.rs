@@ -214,7 +214,12 @@ async fn set_pet(app: AppHandle, visible: bool) -> Result<(), String> {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let existing = app.get_webview_window("pet");
     if !visible {
-        return existing.map_or(Ok(()), |w| w.destroy().map_err(err));
+        existing.map_or(Ok(()), |w| w.destroy().map_err(err))?;
+        // A hidden main window is reachable only through the pet, so it comes back with it.
+        if app.get_webview_window("main").is_some_and(|m| !m.is_visible().unwrap_or(true)) {
+            show_main(app)?;
+        }
+        return Ok(());
     }
     if existing.is_some() {
         return Ok(());
