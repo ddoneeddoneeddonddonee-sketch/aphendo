@@ -86,9 +86,11 @@ assert.deepEqual(lines(reactions(week, week, TUE, none()), "weaty"), [], "no wee
 assert.deepEqual(lines(reactions([todo("z", { due: "2026-12-20" })], [todo("z", { due: "2026-12-20" })], MON, none()), "weaty"), [], "nothing due this week, nothing to say");
 assert.deepEqual(parsePet('{"extras":{"miniGlyphs":true,"chat":"yes"}}').extras, { miniGlyphs: true, chat: false, split: false }, "extras turn on only with a real true");
 assert.deepEqual(parsePet('{"extras":5,"characters":null}'), dflt, "wrong shapes fall back");
-const styled = parsePet('{"looks":{"eaty":{"body":"#ABCDEF","eyes":"happy","mouth":"open","accessory":"hat"},"norty":{"body":"red","eyes":"x","mouth":3,"accessory":null},"weaty":"junk"}}').looks;
-assert.deepEqual(styled.eaty, { body: "#abcdef", eyes: "happy", mouth: "open", accessory: "hat" }, "valid parts are kept");
+const styled = parsePet('{"looks":{"eaty":{"body":"#ABCDEF","eyes":"happy","mouth":"open","accessories":["ribbon","hat","crown","hat"]},"norty":{"body":"red","eyes":"x","mouth":3,"accessories":null},"weaty":"junk"}}').looks;
+assert.deepEqual(styled.eaty, { body: "#abcdef", eyes: "happy", mouth: "open", accessories: ["hat", "ribbon"] }, "valid parts are kept; accessories are worn together, once each, in drawing order");
 assert.deepEqual(styled.norty, DEFAULT_LOOKS.norty, "invalid parts fall back one by one");
 assert.deepEqual([styled.weaty, styled.sophie], [DEFAULT_LOOKS.weaty, DEFAULT_LOOKS.sophie], "missing or junk looks fall back");
+const legacy = parsePet('{"looks":{"eaty":{"accessory":"glasses"},"norty":{"accessory":"none"}}}').looks;
+assert.deepEqual([legacy.eaty.accessories, legacy.norty.accessories], [["glasses"], []], "a look saved with one accessory still loads");
 assert.equal(shadeOf("#ffffff"), "#d1d1d1");
 console.log("pet-rules ok");

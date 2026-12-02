@@ -6,15 +6,17 @@ export type Extras = { miniGlyphs: boolean; chat: boolean; split: boolean };
 
 export const EYES = ["round", "sleepy", "happy"] as const;
 export const MOUTHS = ["smile", "flat", "open"] as const;
-export const ACCESSORIES = ["none", "ribbon", "glasses", "hat"] as const;
+/** Worn together, drawn in this order so the ribbon sits over the hat brim. */
+export const ACCESSORIES = ["glasses", "hat", "ribbon"] as const;
+export type Accessory = (typeof ACCESSORIES)[number];
 /** The parts a user can swap on a character. `body` is #rrggbb. */
-export type Look = { body: string; eyes: (typeof EYES)[number]; mouth: (typeof MOUTHS)[number]; accessory: (typeof ACCESSORIES)[number] };
+export type Look = { body: string; eyes: (typeof EYES)[number]; mouth: (typeof MOUTHS)[number]; accessories: Accessory[] };
 
 export const DEFAULT_LOOKS: Record<Character, Look> = {
-  eaty: { body: "#f4a340", eyes: "round", mouth: "smile", accessory: "none" },
-  norty: { body: "#e5675f", eyes: "round", mouth: "flat", accessory: "none" },
-  weaty: { body: "#5dbfc9", eyes: "round", mouth: "smile", accessory: "none" },
-  sophie: { body: "#f08bb4", eyes: "round", mouth: "smile", accessory: "none" },
+  eaty: { body: "#f4a340", eyes: "round", mouth: "smile", accessories: [] },
+  norty: { body: "#e5675f", eyes: "round", mouth: "flat", accessories: [] },
+  weaty: { body: "#5dbfc9", eyes: "round", mouth: "smile", accessories: [] },
+  sophie: { body: "#f08bb4", eyes: "round", mouth: "smile", accessories: [] },
 };
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -33,13 +35,18 @@ type Raw = Record<string, unknown>;
 const obj = (v: unknown): Raw => (v && typeof v === "object" ? (v as Raw) : {});
 
 const pick = <T extends string>(options: readonly T[], v: unknown, fallback: T): T => (options.includes(v as T) ? (v as T) : fallback);
+/** `accessories` is a list; settings saved before it held one `accessory` string, which still loads. */
+const parseAccessories = (o: Raw, base: Accessory[]): Accessory[] => {
+  const raw = Array.isArray(o.accessories) ? o.accessories : typeof o.accessory === "string" ? [o.accessory] : null;
+  return raw ? ACCESSORIES.filter((a) => raw.includes(a)) : base;
+};
 const parseLook = (v: unknown, base: Look): Look => {
   const o = obj(v);
   return {
     body: typeof o.body === "string" && HEX.test(o.body) ? o.body.toLowerCase() : base.body,
     eyes: pick(EYES, o.eyes, base.eyes),
     mouth: pick(MOUTHS, o.mouth, base.mouth),
-    accessory: pick(ACCESSORIES, o.accessory, base.accessory),
+    accessories: parseAccessories(o, base.accessories),
   };
 };
 
