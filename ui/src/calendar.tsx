@@ -83,7 +83,7 @@ export function MonthGrid({ month, byDay, selected, onDay }: { month: Date; byDa
               </div>
               <ul className="min-w-0 space-y-0.5">
                 {todos.slice(0, MONTH_ROWS).map((t) => (
-                  <TodoRow key={t.id} t={t} dense />
+                  <TodoRow key={t.id} t={t} variant="dense" />
                 ))}
               </ul>
               {more > 0 && (
@@ -138,11 +138,11 @@ function AgendaTasks({ todos }: { todos: Todo[] }) {
   return <>
     {open.length > 0 && <div className="agenda-task-group" data-task-group="open">
       <p className="agenda-group-label">미완료 <span>{open.length}</span></p>
-      <ul>{open.map((todo) => <TodoRow key={todo.id} t={todo} layout="agenda" />)}</ul>
+      <ul>{open.map((todo) => <TodoRow key={todo.id} t={todo} variant="agenda" />)}</ul>
     </div>}
     {done.length > 0 && <div className="agenda-task-group agenda-completed" data-task-group="done">
       <p className="agenda-group-label">완료 <span>{done.length}</span></p>
-      <ul>{done.map((todo) => <TodoRow key={todo.id} t={todo} layout="agenda" />)}</ul>
+      <ul>{done.map((todo) => <TodoRow key={todo.id} t={todo} variant="agenda" />)}</ul>
     </div>}
   </>;
 }

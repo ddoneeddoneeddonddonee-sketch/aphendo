@@ -46,9 +46,10 @@ const Stars = ({ n }: { n: number }) => (
 /** One todo: checkbox, the whole title wrapped over as many lines as it needs, then a meta line (due, stars,
  *  repeat, evidence) below so nothing sits on top of the title. Hovering or keyboard-focusing the title shows
  *  its evidence; clicking it opens the detail. `dense` is the month cell: a size smaller and no D-day
- *  (the cell is the date). */
-export function TodoRow({ t, dense, layout }: { t: Todo; dense?: boolean; layout?: "agenda" }) {
-  const agenda = layout === "agenda" && !dense;
+ *  (the cell is the date). `agenda` is the week and day lists: the meta moves beside the title when wide. */
+export function TodoRow({ t, variant }: { t: Todo; variant?: "dense" | "agenda" }) {
+  const dense = variant === "dense";
+  const agenda = variant === "agenda";
   const overdue = isOverdue(t);
   const n = evidenceOf(t).length;
   const parent = dense ? undefined : actions.parentOf(t);
