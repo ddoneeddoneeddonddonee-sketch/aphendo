@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { addDays, addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, isSameDay, isSameMonth, isToday, startOfMonth, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Todo } from "./todo-detail";
 import { TodoRow } from "./todo-item";
 import { BrandMark } from "./brand-mark";
 import { dayInfo, dayTone, TONE_TEXT } from "./holidays";
+import "./calendar-agenda.css";
 
 /** Todos shown in a month cell before the rest collapse into "N개 더 보기". */
 const MONTH_ROWS = 3;
@@ -129,13 +130,34 @@ export function MonthGrid({ month, byDay, selected, onDay }: { month: Date; byDa
   );
 }
 
-/** Monday to Friday as columns of todos stacked top-down, each card as tall as its title. No time grid.
- *  Narrow windows get the same days as one vertical list. Day headers stick while scrolling. */
-export function WeekBoard({ anchor, byDay, onDay }: { anchor: Date; byDay: ByDay; onDay: (d: Date) => void }) {
+/** Both agenda views use the existing task row and actions; grouping never changes task data or order. */
+function AgendaTasks({ todos }: { todos: Todo[] }) {
+  const open = todos.filter((todo) => !todo.done);
+  const done = todos.filter((todo) => todo.done);
+  if (!todos.length) return <p className="agenda-empty">등록된 할일이 없습니다.</p>;
+  return <>
+    {open.length > 0 && <div className="agenda-task-group" data-task-group="open">
+      <p className="agenda-group-label">미완료 <span>{open.length}</span></p>
+      <ul>{open.map((todo) => <TodoRow key={todo.id} t={todo} layout="agenda" />)}</ul>
+    </div>}
+    {done.length > 0 && <div className="agenda-task-group agenda-completed" data-task-group="done">
+      <p className="agenda-group-label">완료 <span>{done.length}</span></p>
+      <ul>{done.map((todo) => <TodoRow key={todo.id} t={todo} layout="agenda" />)}</ul>
+    </div>}
+  </>;
+}
+
+function AddDayTask({ day, onAdd }: { day: Date; onAdd?: (day: Date) => void }) {
+  if (!onAdd) return null;
+  return <button type="button" className="agenda-add" onClick={() => onAdd(day)} aria-label={`${format(day, "M월 d일", { locale: ko })} 할일 추가`} title="이 날짜에 할일 추가"><Plus size={15} aria-hidden /></button>;
+}
+
+/** A full-width list per weekday, with completed tasks following the remaining ones. */
+export function WeekBoard({ anchor, byDay, selected, onDay, onAdd }: { anchor: Date; byDay: ByDay; selected: Date; onDay: (d: Date) => void; onAdd?: (d: Date) => void }) {
   const days = workWeek(anchor);
   const weekend = [addDays(days[4], 1), addDays(days[4], 2)].map((d) => ({ d, n: byDay.get(key(d))?.length ?? 0 })).filter((w) => w.n > 0);
   return (
-    <div className="flex min-h-full flex-col">
+    <div className="calendar-agenda agenda-week" data-calendar-view="week" aria-label="주간 업무 보기">
       {weekend.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] bg-orange-500/[0.06] px-4 py-2 text-sm text-white/80">
           <span>주말에도 마감인 할일이 있습니다.</span>
@@ -146,44 +168,68 @@ export function WeekBoard({ anchor, byDay, onDay }: { anchor: Date; byDay: ByDay
           ))}
         </div>
       )}
-      <div className="flex flex-1 flex-col lg:grid lg:grid-cols-5">
+      <div className="agenda-week-days">
         {days.map((day) => {
           const todos = byDay.get(key(day)) ?? [];
           const today = isToday(day);
           const info = dayInfo(day);
-          const tone = dayTone(day);
           return (
-            <section key={key(day)} className={cn("flex min-w-0 flex-col border-white/[0.06] lg:border-r", today && "bg-orange-500/[0.04]")} aria-label={format(day, "M월 d일 EEEE", { locale: ko })}>
-              <button
-                type="button"
-                onClick={() => onDay(day)}
-                title={info ? `${info.name} · 이 날짜의 할일 목록 · 추가` : "이 날짜의 할일 목록 · 추가"}
-                className={cn(
-                  "sticky top-0 z-10 flex items-center gap-2 border-b px-3 py-2 text-left backdrop-blur",
-                  today ? "border-orange-500 bg-orange-500/[0.12]" : "border-white/[0.08] bg-background/95",
-                )}
-              >
-                <span className={cn("text-sm", today ? "font-semibold text-orange-300 light:text-orange-700" : tone ? TONE_TEXT[tone] : "text-white/55")}>{format(day, "EEE", { locale: ko })}</span>
-                <span className={cn("text-lg font-semibold tabular-nums", today ? "text-orange-300 light:text-orange-700" : tone ? TONE_TEXT[tone] : "text-white/90")}>{format(day, "M/d")}</span>
-                {today && <span className="rounded bg-orange-500 px-1.5 py-0.5 text-xs font-semibold text-[#fff]">오늘</span>}
-                {info && <DayLabel info={info} />}
-                <span className="ml-auto text-xs tabular-nums text-white/45">{todos.length ? `${todos.length}개` : ""}</span>
-              </button>
-              {todos.length ? (
-                <ul className="space-y-1 p-1.5">
-                  {todos.map((t) => (
-                    <TodoRow key={t.id} t={t} />
-                  ))}
-                </ul>
-              ) : (
-                <p className="px-3 py-3 text-sm text-white/35">할일 없음</p>
-              )}
+            <section key={key(day)} data-date={key(day)} className={cn("agenda-day", today && "agenda-today")} aria-label={format(day, "M월 d일 EEEE", { locale: ko })}>
+              <div className="agenda-date-column">
+                <button type="button" className="agenda-date-button" onClick={() => onDay(day)} aria-label={`${format(day, "M월 d일 EEEE", { locale: ko })} 일간 보기`} aria-current={isSameDay(day, selected) ? "date" : undefined} title={info ? `${info.name} · 일간 보기` : "일간 보기"}>
+                  <span className={cn("agenda-weekday", toneText(day, "text-white/60"))}>{format(day, "EEEE", { locale: ko })}</span>
+                  <time dateTime={key(day)} className={cn("agenda-date-number", toneText(day, today ? "text-orange-300 light:text-orange-700" : "text-white/90"))}>{format(day, "d")}</time>
+                  {today && <span className="agenda-today-label">오늘</span>}
+                  {info && <DayLabel info={info} />}
+                </button>
+                <AddDayTask day={day} onAdd={onAdd} />
+              </div>
+              <div className="agenda-day-tasks"><AgendaTasks todos={todos} /></div>
             </section>
           );
         })}
       </div>
     </div>
   );
+}
+
+/** Selected-day focus. Weekends with tasks (and a selected weekend) stay reachable in the date rail. */
+export function DayBoard({ selected, byDay, onDay, onAdd }: { selected: Date; byDay: ByDay; onDay: (d: Date) => void; onAdd?: (d: Date) => void }) {
+  const days = workWeek(selected);
+  const weekend = [addDays(days[4], 1), addDays(days[4], 2)].filter((day) => isSameDay(day, selected) || (byDay.get(key(day))?.length ?? 0) > 0);
+  const choices = [...days, ...weekend];
+  const todos = byDay.get(key(selected)) ?? [];
+  const remaining = todos.filter((todo) => !todo.done).length;
+  const info = dayInfo(selected);
+  return <div className="calendar-agenda agenda-daily" data-calendar-view="day" aria-label="일간 업무 보기">
+    <nav className="agenda-date-rail" aria-label="날짜 선택">
+      <p className="agenda-rail-label"><span>날짜</span><span>미완료</span></p>
+      <div className="agenda-date-choices">
+        {choices.map((day) => {
+          const open = (byDay.get(key(day)) ?? []).filter((todo) => !todo.done).length;
+          const active = isSameDay(day, selected);
+          const holiday = dayInfo(day);
+          return <button key={key(day)} type="button" className={cn("agenda-date-choice", active && "is-selected")} aria-current={active ? "date" : undefined} aria-label={`${format(day, "M월 d일 EEEE", { locale: ko })}${isToday(day) ? " 오늘" : ""}${holiday ? ` ${holiday.name}` : ""} · 미완료 ${open}개`} title={holiday?.name} onClick={() => onDay(day)}>
+            <span className={cn("agenda-choice-weekday", toneText(day, "text-white/65"))}>{format(day, "EEE", { locale: ko })}</span>
+            <time dateTime={key(day)} className={cn("agenda-choice-date", toneText(day, active ? "text-orange-300 light:text-orange-700" : "text-white/90"))}>{format(day, "d")}</time>
+            <span className={cn("agenda-remaining", open === 0 && "is-empty")}>{open}</span>
+            {isToday(day) && <span className="agenda-choice-today">오늘</span>}
+          </button>;
+        })}
+      </div>
+    </nav>
+    <section className="agenda-daily-content" data-date={key(selected)} aria-label={format(selected, "M월 d일 EEEE", { locale: ko })}>
+      <header className="agenda-daily-heading">
+        <div className="min-w-0">
+          <h2 className={cn("text-lg font-semibold", toneText(selected, "text-white/90"))}>{format(selected, "M월 d일 EEEE", { locale: ko })}{isToday(selected) && <span className="agenda-heading-today"> · 오늘</span>}</h2>
+          {info && <DayLabel info={info} />}
+        </div>
+        <span className="agenda-day-counts">미완료 {remaining} · 완료 {todos.length - remaining}</span>
+        <AddDayTask day={selected} onAdd={onAdd} />
+      </header>
+      <div className="agenda-day-tasks"><AgendaTasks todos={todos} /></div>
+    </section>
+  </div>;
 }
 
 /** The small month in the side panel. Pages on its own and follows the main view when that moves. */

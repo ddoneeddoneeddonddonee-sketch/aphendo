@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useMemo, useRef, useState, type MouseEvent, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { addMonths, addWeeks, endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
+import { endOfDay, endOfMonth, endOfWeek, format, isSameMonth, isToday, isWithinInterval, startOfDay, startOfMonth, startOfToday, startOfWeek } from "date-fns";
 import { ko } from "date-fns/locale";
 import { AlertTriangle, BarChart3, Camera, FolderKanban, ChevronLeft, ChevronRight, Copy, Home, Images, List, Maximize2, Menu, MessageCircle, Minus, NotebookPen, PawPrint, Plus, Search, Settings as Gear, Shrink, Trash2, X } from "lucide-react";
 import { API, imageUrl, type CallNote, type Capture, type RestoreResult, type TrashItem, type TrashHistory } from "./api";
@@ -14,7 +14,8 @@ import { readPet, writePet } from "./pet-settings";
 import { usePet } from "./use-pet";
 import { resolvePetTodos } from "./pet-navigation";
 import { configured, fetchConfig, Settings, type ConfigView } from "./settings";
-import { MiniCalendar, MonthGrid, WeekBoard, workWeek } from "./calendar";
+import { DayBoard, MiniCalendar, MonthGrid, WeekBoard, workWeek } from "./calendar";
+import { calendarFocus, stepCalendar, type CalendarView } from "./calendar-view";
 import { DuplicateReview, type Pending } from "./duplicates";
 import { EvidenceCard } from "./evidence";
 import { useLayer } from "./layer";
@@ -663,13 +664,13 @@ function ListDrawer({
   );
 }
 
-/** Narrow windows: the side panel as an overlay, closed by Esc or a tap outside. Too short to pin the
- *  calendar and buttons, so here the whole panel scrolls. */
-function SideOverlay({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+/** The side panel as an overlay for narrow windows and spacious agenda views.
+ *  Esc or a tap outside closes it; the whole panel scrolls. */
+function SideOverlay({ onClose, children, wide = false }: { onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayer(onClose, ref);
   return (
-    <div className="absolute inset-0 z-30 bg-black/50 lg:hidden" onClick={onClose}>
+    <div className={cn("absolute inset-0 z-30 bg-black/50", !wide && "lg:hidden")} onClick={onClose}>
       <div ref={ref} tabIndex={-1} className="side-panel h-full w-[min(300px,85%)] overflow-y-auto shadow-2xl outline-none" onClick={(e) => e.stopPropagation()}>
         {children}
       </div>
@@ -758,7 +759,7 @@ function App() {
       <button type="button" aria-label="삭제 안내 닫기" onClick={() => setTrashed(null)}><X size={16} /></button>
     </div>
   );
-  const [view, setView] = useState<"month" | "week">("month");
+  const [view, setView] = useState<CalendarView>("month");
   // The day the main view is built around; month view shows its month, week view its Monday–Friday.
   const [cursor, setCursor] = useState(startOfToday);
   const [selected, setSelected] = useState(startOfToday);
@@ -797,7 +798,13 @@ function App() {
   const [sophieDraft, setSophieDraft] = useState<SophieSuggestion | null>(null);
   const sophieDraftRef = useRef<SophieSuggestion | null>(null);
   sophieDraftRef.current = sophieDraft;
-  actions.open = setEditing;
+  actions.open = (id) => {
+    setEditing(id);
+    if (page === "home" && view !== "month") {
+      const todo = state.todos.find((t) => t.id === id);
+      if (todo?.due) setSelected(dueDate(todo.due));
+    }
+  };
   actions.parentOf = (t) => (t.parent_id ? state.todos.find((p) => p.id === t.parent_id) : undefined);
   const [finishing, setFinishing] = useState<Todo | null>(null);
   finishTodo = setFinishing;
@@ -1095,7 +1102,18 @@ function App() {
   const big = enlarged ? evidenceCaptures.find((c) => c.id === enlarged) : undefined;
   const liveCaptures = (t: Todo) => evidenceOf(t).filter((id) => evidenceCaptures.some((c) => c.id === id));
 
-  const step = (n: number) => setCursor(view === "month" ? addMonths(startOfMonth(cursor), n) : addWeeks(cursor, n));
+  const step = (n: number) => {
+    const next = stepCalendar(view, cursor, selected, n);
+    setCursor(next.cursor);
+    setSelected(next.selected);
+  };
+  const changeView = (next: CalendarView) => {
+    if (next === view) return;
+    const focus = calendarFocus(view, cursor, selected);
+    setCursor(focus);
+    setSelected(focus);
+    setView(next);
+  };
   const goToday = () => {
     setCursor(startOfToday());
     setSelected(startOfToday());
@@ -1110,13 +1128,26 @@ function App() {
     setSelected(d);
     setDayOpen(d);
   };
+  const showDaily = (d: Date) => {
+    setCursor(d);
+    setSelected(d);
+    setView("day");
+  };
+  const addOnDay = (d: Date) => {
+    setSelected(d);
+    setSophieDraft(null);
+    setAdding(d);
+  };
   const week = workWeek(cursor);
   const period =
     view === "month"
       ? format(cursor, "yyyy년 M월")
+      : view === "day" ? format(selected, "yyyy년 M월 d일 (EEE)", { locale: ko })
       : isSameMonth(week[0], week[4])
         ? `${format(week[0], "yyyy년 M월 d일")} – ${format(week[4], "d일")}`
-        : `${format(week[0], "yyyy년 M월 d일")} – ${format(week[4], "M월 d일")}`;
+        : `${format(week[0], "yyyy년 M월 d일")} – ${format(week[4], week[0].getFullYear() === week[4].getFullYear() ? "M월 d일" : "yyyy년 M월 d일")}`;
+  const calendarViewport = useRef<HTMLElement>(null);
+  useEffect(() => { if (page === "home") calendarViewport.current?.scrollTo({ top: 0 }); }, [page, view, period]);
 
   const detail = edited && (
     <TodoDetail key={edited.id} todo={edited} captureIds={liveCaptures(edited)} onClose={() => setEditing(null)} onChanged={refresh} onReopen={showReopened} onFinish={setFinishing} onOpenCapture={setEnlarged} parent={actions.parentOf(edited)} calls={state.calls} projects={state.projects} onDeleted={notifyTrashed} history={state.history?.filter((h) => h.entity_id === edited.id)} />
@@ -1304,29 +1335,26 @@ function App() {
         {page === "home" ? (
         <>
         <div className="flex items-center">
-          <button className={iconBtn} aria-label={view === "month" ? "이전 달" : "이전 주"} title={view === "month" ? "이전 달" : "이전 주"} onClick={() => step(-1)}>
+          <button className={iconBtn} aria-label={view === "month" ? "이전 달" : view === "week" ? "이전 주" : "이전 날"} title={view === "month" ? "이전 달" : view === "week" ? "이전 주" : "이전 날"} onClick={() => step(-1)}>
             <ChevronLeft size={18} />
           </button>
           <button className="rounded-md px-2 py-1 text-sm text-white/80 hover:bg-white/10" onClick={goToday}>
             오늘
           </button>
-          <button className={iconBtn} aria-label={view === "month" ? "다음 달" : "다음 주"} title={view === "month" ? "다음 달" : "다음 주"} onClick={() => step(1)}>
+          <button className={iconBtn} aria-label={view === "month" ? "다음 달" : view === "week" ? "다음 주" : "다음 날"} title={view === "month" ? "다음 달" : view === "week" ? "다음 주" : "다음 날"} onClick={() => step(1)}>
             <ChevronRight size={18} />
           </button>
         </div>
         <h2 className="text-base font-semibold tabular-nums">{period}</h2>
         <div role="group" aria-label="보기" className="flex rounded-md border border-white/[0.12] p-0.5">
-          {(["month", "week"] as const).map((v) => (
+          {(["month", "week", "day"] as const).map((v) => (
             <button
               key={v}
               aria-pressed={view === v}
               className={cn("rounded px-2.5 py-0.5 text-sm", view === v ? "bg-orange-500 font-medium text-[#fff]" : "text-white/70 hover:bg-white/10")}
-              onClick={() => {
-                if (v === "week" && isSameMonth(selected, cursor)) setCursor(selected);
-                setView(v);
-              }}
+              onClick={() => changeView(v)}
             >
-              {v === "month" ? "월간" : "주간"}
+              {v === "month" ? "월간" : v === "week" ? "주간" : "일간"}
             </button>
           ))}
         </div>
@@ -1393,8 +1421,15 @@ function App() {
 
       <div className="relative flex min-h-0 flex-1">
         <div className="side-panel hidden md:flex">{menu(true)}</div>
-        {page === "home" && <aside className="side-panel hidden w-[280px] shrink-0 flex-col border-r border-white/[0.08] lg:flex">{side}</aside>}
-        <main className="min-w-0 flex-1 overflow-y-auto">
+        {page === "home" && view === "month" && <aside className="side-panel hidden w-[280px] shrink-0 flex-col border-r border-white/[0.08] lg:flex">{side}</aside>}
+        <main ref={calendarViewport} className={cn("min-w-0 flex-1 overflow-y-auto", page === "home" && view !== "month" && "calendar-agenda-viewport")}>
+          {page === "home" && view !== "month" && (
+            <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-white/[0.08] px-4 py-2 text-xs">
+              <button type="button" className="rounded px-1 py-1 text-white/70 hover:bg-white/[0.06]" onClick={() => setSideOpen(true)}>달력·오늘 할 일</button>
+              {overdue.length > 0 && <button type="button" className="rounded px-1 py-1 text-red-300 hover:bg-white/[0.06] light:text-red-700" onClick={() => setSideOpen(true)}>기한 초과 {overdue.length}</button>}
+              <span className="ml-auto tabular-nums text-white/55">{view === "day" ? "이 날짜" : "이 주 평일"} {(view === "day" ? byDay.get(format(selected, "yyyy-MM-dd"))?.length ?? 0 : week.reduce((n, d) => n + (byDay.get(format(d, "yyyy-MM-dd"))?.length ?? 0), 0))}건</span>
+            </div>
+          )}
           {page === "search" ? (
             <SearchPage onOpen={(id) => requestPetTodos([id])} refreshKey={state} />
           ) : page === "weekly" ? (
@@ -1409,15 +1444,17 @@ function App() {
             </div>
           ) : view === "month" ? (
             <MonthGrid month={cursor} byDay={byDay} selected={selected} onDay={showDay} />
+          ) : view === "week" ? (
+            <WeekBoard anchor={cursor} selected={selected} byDay={byDay} onDay={showDaily} onAdd={addOnDay} />
           ) : (
-            <WeekBoard anchor={cursor} byDay={byDay} onDay={showDay} />
+            <DayBoard selected={selected} byDay={byDay} onDay={showDaily} onAdd={addOnDay} />
           )}
         </main>
         {drawer && <ListDrawer state={state} tab={tab} setTab={setTab} scope={scope} setScope={setScope} selected={selected} inSpan={inSpan} onClose={() => setDrawer(false)} />}
       </div>
 
       {sideOpen && (
-        <SideOverlay onClose={() => setSideOpen(false)}>
+        <SideOverlay wide={page === "home" && view !== "month"} onClose={() => setSideOpen(false)}>
           <div className="md:hidden">{menu(false)}</div>
           {page === "home" && side}
         </SideOverlay>
