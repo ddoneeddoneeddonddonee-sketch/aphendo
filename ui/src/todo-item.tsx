@@ -47,13 +47,14 @@ const Stars = ({ n }: { n: number }) => (
  *  repeat, evidence) below so nothing sits on top of the title. Hovering or keyboard-focusing the title shows
  *  its evidence; clicking it opens the detail. `dense` is the month cell: a size smaller and no D-day
  *  (the cell is the date). */
-export function TodoRow({ t, dense }: { t: Todo; dense?: boolean }) {
+export function TodoRow({ t, dense, layout }: { t: Todo; dense?: boolean; layout?: "agenda" }) {
+  const agenda = layout === "agenda" && !dense;
   const overdue = isOverdue(t);
   const n = evidenceOf(t).length;
   const parent = dense ? undefined : actions.parentOf(t);
   const meta = dense ? t.priority > 0 || overdue : true;
   return (
-    <li className={cn("relative flex items-start rounded-md hover:bg-white/[0.05]", dense ? "gap-1.5 px-1 py-0.5" : "gap-2.5 px-2 py-2")}>
+    <li data-todo-id={t.id} className={cn("relative flex items-start rounded-md hover:bg-white/[0.05]", dense ? "gap-1.5 px-1 py-0.5" : "gap-2.5 px-2 py-2", agenda && "agenda-task-row")}>
       <CompletionCheckbox
         size={dense ? 16 : 20}
         className="mt-0.5 shrink-0"
@@ -64,7 +65,7 @@ export function TodoRow({ t, dense }: { t: Todo; dense?: boolean }) {
       />
       <button
         type="button"
-        className="min-w-0 flex-1 rounded-sm text-left outline-offset-2"
+        className={cn("min-w-0 flex-1 rounded-sm text-left outline-offset-2", agenda && "agenda-task-content")}
         onClick={(e) => {
           e.stopPropagation();
           actions.leave();
@@ -80,13 +81,14 @@ export function TodoRow({ t, dense }: { t: Todo; dense?: boolean }) {
             "block break-keep [overflow-wrap:anywhere]",
             dense ? "text-sm leading-[1.4]" : "text-[15px] leading-[1.5]",
             t.done ? "text-white/55 line-through" : "text-white/90",
+            agenda && "agenda-task-title",
           )}
         >
           {t.title}
         </span>
-        {parent && <span className="mt-0.5 block truncate text-xs text-white/50">이전 할일 · {parent.title}</span>}
+        {parent && <span className={cn("mt-0.5 block text-xs text-white/50", agenda ? "agenda-task-parent" : "truncate")}>이전 할일 · {parent.title}</span>}
         {meta && (
-          <span className={cn("flex flex-wrap items-center gap-x-2 gap-y-1 text-white/50", dense ? "mt-0.5" : "mt-1")}>
+          <span className={cn("flex flex-wrap items-center gap-x-2 gap-y-1 text-white/50", dense ? "mt-0.5" : "mt-1", agenda && "agenda-task-meta")}>
             {t.done && (
               <span className="inline-flex items-center gap-0.5 text-xs">
                 <BrandMark size={14} />
@@ -116,7 +118,7 @@ export function TodoRow({ t, dense }: { t: Todo; dense?: boolean }) {
           </span>
         )}
       </button>
-      <MiniGlyphs late={overdue} doing={!t.done && !!t.started_at} />
+      {agenda ? <span className="agenda-mini-glyphs"><MiniGlyphs late={overdue} doing={!t.done && !!t.started_at} /></span> : <MiniGlyphs late={overdue} doing={!t.done && !!t.started_at} />}
     </li>
   );
 }
